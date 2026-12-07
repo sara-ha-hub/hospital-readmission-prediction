@@ -1,20 +1,32 @@
-"""Train and evaluate readmission models with patient-grouped validation."""
+"""Train and evaluate the readmission models with patient-grouped validation.
+
+A plain run uses the training split only: cross-validation of the two final models,
+out-of-fold predictions, the decision threshold, bootstrap intervals, the fairness audit and
+the cost analysis. Flags run the experiments behind each decision, the interpretation step
+and, once, the evaluation on the held-out patients:
+
+    python scripts/pipeline.py --ablation | --mi | --tune | --smote    experiments.py
+    python scripts/pipeline.py --interpret                             interpret.py
+    python scripts/pipeline.py --test                                  held-out evaluation
+"""
 import sys
 from pathlib import Path
+import numpy as np
 import pandas as pd
 from sklearn.compose import ColumnTransformer
 from sklearn.linear_model import LogisticRegression
-from sklearn.pipeline import Pipeline
-from sklearn.preprocessing import OneHotEncoder, StandardScaler
+from sklearn.metrics import average_precision_score, precision_recall_curve, roc_auc_score
+from sklearn.model_selection import StratifiedGroupKFold, cross_val_predict
+from sklearn.pipeline import Pipeline, make_pipeline
+from sklearn.preprocessing import FunctionTransformer, OneHotEncoder, StandardScaler
 from xgboost import XGBClassifier
-from sklearn.model_selection import StratifiedGroupKFold, cross_validate, cross_val_predict
-from sklearn.metrics import precision_recall_curve, confusion_matrix
-import numpy as np
+from evaluation import classification_metrics, cost_tables, evaluate
 
 ROOT = Path(__file__).resolve().parents[1]
 PROCESSED_DIR = ROOT / "data" / "processed"
+REPORT_DIR = ROOT / "reports"
 RANDOM_STATE = 42
-THRESHOLD = 0.5   # fixed on OOF predictions; with scale_pos_weight it implies FN cost ≈ 7.8× FP
+RECALL_TARGET = 0.60   # the threshold is the highest one whose out-of-fold recall reaches this
 
 TARGET = "readmit_30d"
 GROUP = "patient_nbr"
@@ -25,13 +37,22 @@ NUM_COLS = [
     "number_inpatient", "number_diagnoses",
 ]
 NEW_FEATURES = ["n_prior_visits", "n_med_changes", "n_diag_groups"]   # built in data_prep.py
-# Decided by the ablation (reports/ablation_features.csv): a model keeps the new features
-# only if its mean CV PR-AUC does not go down. It rose for XGBoost and fell for the baseline.
-KEPT_FEATURES = {"logistic": [], "xgboost": NEW_FEATURES}
+VISIT_COLS = ["number_outpatient", "number_emergency", "number_inpatient"]
+BASELINE = "logistic"
+
+# Decisions taken on the training split. Each one names the table in reports/ that backs it.
+KEPT_FEATURES = {"logistic": [], "xgboost": NEW_FEATURES}   # ablation_features.csv
+LOG_COLS = {"logistic": [], "xgboost": []}                  # ablation_features.csv (log1p row: not kept)
+# Mutual-information selection was tested and not adopted: ablation_mi.csv.
+LR_PARAMS = {"C": 0.1}                                      # tuning_logistic.csv
+XGB_PARAMS = {"n_estimators": 400, "learning_rate": 0.03, "max_depth": 5,   # tuning_xgboost.csv
+              "min_child_weight": 20, "subsample": 0.9, "colsample_bytree": 0.5}
 
 
 def load_clean():
-    return pd.read_csv(PROCESSED_DIR / "readmission_clean.csv", low_memory=False)
+    """Read the cleaned data. It has no missing values, and "None" (lab test not done) is a real level,
+    so the default conversion of such strings to missing is switched off."""
+    return pd.read_csv(PROCESSED_DIR / "readmission_clean.csv", low_memory=False, keep_default_na=False)
 
 
 def split_train_test(df):
@@ -47,88 +68,100 @@ def get_feature_lists(df, new_features):
     return NUM_COLS + list(new_features), cat_cols
 
 
-def make_preprocessor(num_cols, cat_cols):
-    """Scaling and one-hot encoding; fit inside each CV fold, never on the whole data."""
-    return ColumnTransformer([
-        ("num", StandardScaler(), num_cols),
-        ("cat", OneHotEncoder(handle_unknown="infrequent_if_exist",
-                              min_frequency=100,          # rare levels -> one "infrequent" column
-                              sparse_output=False), cat_cols),
-    ])
+def name_level(feature, level):
+    """Name of a one-hot column, e.g. "gender=Female"; the part before "=" is the original variable."""
+    return f"{feature}={level}"
 
 
-def make_logistic(num_cols, cat_cols):
+def make_preprocessor(num_cols, cat_cols, log_cols=()):
+    """Scaling and one-hot encoding; fit inside each CV fold, never on the whole data.
+
+    Columns in log_cols get log(1 + x) before scaling, which compresses very skewed counts.
+    """
+    plain = [c for c in num_cols if c not in log_cols]
+    steps = [("num", StandardScaler(), plain)]
+    if log_cols:
+        log_scale = make_pipeline(FunctionTransformer(np.log1p, feature_names_out="one-to-one"),
+                                  StandardScaler())
+        steps.append(("log", log_scale, list(log_cols)))
+    steps.append(("cat", OneHotEncoder(handle_unknown="infrequent_if_exist",
+                                       min_frequency=100,          # rare levels -> one "infrequent" column
+                                       sparse_output=False,
+                                       feature_name_combiner=name_level), cat_cols))
+    return ColumnTransformer(steps, verbose_feature_names_out=False)
+
+
+def make_logistic(num_cols, cat_cols, log_cols=(), **params):
     """Baseline: L1-regularized logistic regression with balanced class weights."""
     return Pipeline([
-        ("prep", make_preprocessor(num_cols, cat_cols)),
-        ("clf", LogisticRegression(l1_ratio=1, solver="liblinear", C=0.1,
-                                   class_weight="balanced", max_iter=1000)),
+        ("prep", make_preprocessor(num_cols, cat_cols, log_cols)),
+        ("clf", LogisticRegression(l1_ratio=1, solver="liblinear", class_weight="balanced",
+                                   max_iter=1000, random_state=RANDOM_STATE,
+                                   **{**LR_PARAMS, **params})),
     ])
 
-def make_xgboost(num_cols, cat_cols, pos_weight):
+
+def make_xgboost(num_cols, cat_cols, pos_weight, **params):
     """Gradient-boosted trees; class imbalance handled with scale_pos_weight."""
     return Pipeline([
         ("prep", make_preprocessor(num_cols, cat_cols)),
-        ("clf", XGBClassifier(n_estimators=300, learning_rate=0.05, max_depth=4,
-                              subsample=0.8, colsample_bytree=0.8,
+        ("clf", XGBClassifier(**{**XGB_PARAMS, **params},
                               scale_pos_weight=pos_weight, eval_metric="logloss",
                               n_jobs=1, random_state=RANDOM_STATE)),
     ])
 
 
-def evaluate_cv(model, X, y, groups):
-    """5-fold patient-grouped CV on the training set only."""
+def final_model(name, df, pos_weight):
+    """The final pipeline of one model and the input columns it uses."""
+    num_cols, cat_cols = get_feature_lists(df, KEPT_FEATURES[name])
+    if name == "logistic":
+        return make_logistic(num_cols, cat_cols, LOG_COLS[name]), num_cols + cat_cols
+    return make_xgboost(num_cols, cat_cols, pos_weight), num_cols + cat_cols
+
+
+def cv_folds(y, groups):
+    """The five patient-grouped folds used everywhere, so all comparisons are paired."""
     cv = StratifiedGroupKFold(n_splits=5, shuffle=True, random_state=RANDOM_STATE)
-    scores = cross_validate(model, X, y, groups=groups, cv=cv, n_jobs=-1,
-                            scoring=["roc_auc", "average_precision", "recall"])
-    return {m: scores[f"test_{m}"] for m in ["roc_auc", "average_precision", "recall"]}
-
-
-def ablate_features(train, pos_weight):
-    """CV without the new features, with each one alone, and with all three.
-
-    Every run uses the same folds, so the PR-AUC change is a paired, fold-by-fold comparison.
-    """
-    variants = {"none": [], **{f"+ {f}": [f] for f in NEW_FEATURES}, "+ all three": NEW_FEATURES}
-    makers = {"logistic": make_logistic,
-              "xgboost": lambda num, cat: make_xgboost(num, cat, pos_weight)}
-    rows = []
-    for model_name, make in makers.items():
-        for variant, features in variants.items():
-            num_cols, cat_cols = get_feature_lists(train, features)
-            scores = evaluate_cv(make(num_cols, cat_cols), train[num_cols + cat_cols],
-                                 train[TARGET], train[GROUP])
-            auc, ap = scores["roc_auc"], scores["average_precision"]
-            if variant == "none":
-                base_ap = ap                      # reference for the paired differences
-            rows.append({"model": model_name, "features": variant,
-                         "roc_auc": auc.mean(), "roc_auc_sd": auc.std(ddof=1),
-                         "pr_auc": ap.mean(), "pr_auc_sd": ap.std(ddof=1),
-                         "pr_auc_change": (ap - base_ap).mean(),
-                         "folds_improved": int((ap > base_ap).sum())})
-    return pd.DataFrame(rows)
+    return list(cv.split(y, y, groups))
 
 
 def get_oof_proba(model, X, y, groups):
     """Out-of-fold probabilities: each row is scored by a model that never saw its patient."""
-    cv = StratifiedGroupKFold(n_splits=5, shuffle=True, random_state=RANDOM_STATE)
-    return cross_val_predict(model, X, y, groups=groups, cv=cv, n_jobs=-1,
+    return cross_val_predict(model, X, y, cv=cv_folds(y, groups), n_jobs=-1,
                              method="predict_proba")[:, 1]
 
 
-def tune_threshold(y, proba, beta=1):
-    """Threshold that maximizes F-beta on out-of-fold predictions (beta > 1 favors recall)."""
+def fold_scores(y, proba, groups):
+    """ROC-AUC and PR-AUC of the out-of-fold predictions, separately for each fold."""
+    y = np.asarray(y)
+    return pd.DataFrame([{"fold": i + 1, "roc_auc": roc_auc_score(y[val], proba[val]),
+                          "pr_auc": average_precision_score(y[val], proba[val])}
+                         for i, (_, val) in enumerate(cv_folds(y, groups))])
+
+
+def recall_threshold(y, proba, target=RECALL_TARGET):
+    """The decision rule: the highest threshold whose recall is still at least the target."""
+    _, recall, thresholds = precision_recall_curve(y, proba)
+    return thresholds[recall[:-1] >= target].max()
+
+
+def fbeta_threshold(y, proba, beta=1):
+    """Threshold that maximizes F-beta (beta > 1 favors recall); used as a sensitivity row only."""
     precision, recall, thresholds = precision_recall_curve(y, proba)
     b2 = beta ** 2
     f = (1 + b2) * precision * recall / (b2 * precision + recall + 1e-12)
     return thresholds[np.argmax(f[:-1])]   # last PR point has no threshold
 
 
-def summarize_threshold(y, proba, threshold):
-    pred = (proba >= threshold).astype(int)
-    tn, fp, fn, tp = confusion_matrix(y, pred).ravel()
-    return {"recall": tp / (tp + fn), "precision": tp / (tp + fp),
-            "fpr": fp / (fp + tn), "flagged": pred.mean()}
+def threshold_table(y, proba):
+    """The chosen threshold next to the three alternatives, with what each one implies."""
+    rules = {f"Recall >= {RECALL_TARGET:.2f} (chosen)": recall_threshold(y, proba), "Fixed at 0.5": 0.5,
+             "Maximize F1": fbeta_threshold(y, proba), "Maximize F2": fbeta_threshold(y, proba, beta=2)}
+    keep = ["recall", "precision", "f1", "fpr", "flagged"]
+    rows = [{"rule": rule, "threshold": t,
+             **{k: v for k, v in classification_metrics(np.asarray(y), proba, t).items() if k in keep}}
+            for rule, t in rules.items()]
+    return pd.DataFrame(rows)
 
 
 def add_fairness_groups(df):
@@ -137,27 +170,85 @@ def add_fairness_groups(df):
         "race": df["race"].replace({"Asian": "Other", "Hispanic": "Other"}),
         "gender": df["gender"],
         "age_band": pd.cut(df["age"], bins=[0, 50, 70, 100], right=False,
-                           labels=["<50", "50-69", "70+"]),
+                           labels=["<50", "50-69", "70+"]).astype(str),
     })
 
 
-def fairness_table(y, pred, groups_df):
-    """FNR (= 1 - recall) and FPR for every level of every audit attribute."""
-    d = groups_df.assign(y=y.to_numpy(), pred=pred)
-    rows = []
-    for attr in groups_df.columns:
-        for level, g in d.groupby(attr, observed=True):
-            tp = ((g.y == 1) & (g.pred == 1)).sum()
-            fn = ((g.y == 1) & (g.pred == 0)).sum()
-            fp = ((g.y == 0) & (g.pred == 1)).sum()
-            tn = ((g.y == 0) & (g.pred == 0)).sum()
-            rows.append({"attribute": attr, "group": level, "n": len(g),
-                         "readmit_rate": g.y.mean(), "FNR": fn / (tp + fn),
-                         "FPR": fp / (fp + tn), "flagged": g.pred.mean()})
-    return pd.DataFrame(rows)
+def load_decision():
+    """Final model and its threshold, as saved by the last plain run."""
+    scores = pd.read_csv(REPORT_DIR / "cv_scores.csv")
+    final = scores.groupby("model")["pr_auc"].mean().idxmax()
+    return final, pd.read_csv(REPORT_DIR / "threshold_oof.csv")["threshold"].iloc[0]
+
+
+def describe_params(name):
+    """Hyperparameters of a final model as one line of text, for the comparison table."""
+    if name == "logistic":
+        return f"L1 penalty, C={LR_PARAMS['C']}, balanced class weights"
+    params = ", ".join(f"{k}={v}" for k, v in XGB_PARAMS.items())
+    return f"{params}, scale_pos_weight=negative/positive ratio"
+
+
+def save_evaluation(part, y, patients, probas, thresholds, final, audit_groups):
+    """Bootstrap intervals, fairness audit and cost tables for one set of predictions ("oof" or "test")."""
+    metrics, fairness, cost = evaluate(y, patients, probas, thresholds, final, BASELINE, audit_groups)
+    counts = metrics[metrics["model"] == final].set_index("metric")["estimate"]
+    policies, grid = cost_tables(counts["tp"], counts["fp"], counts["fn"], counts["tn"])
+    metrics.to_csv(REPORT_DIR / f"metrics_{part}.csv", index=False)
+    fairness.to_csv(REPORT_DIR / f"fairness_{part}.csv", index=False)
+    cost.to_csv(REPORT_DIR / f"cost_intervals_{part}.csv", index=False)
+    policies.to_csv(REPORT_DIR / f"cost_policies_{part}.csv", index=False)
+    grid.to_csv(REPORT_DIR / f"cost_sensitivity_{part}.csv", index=False)
+    return metrics, fairness, policies
+
+
+def print_evaluation(metrics, fairness, policies, final):
+    shown = metrics[~metrics["metric"].isin(["tp", "fp", "fn", "tn"])]
+    print(shown.round(4).to_string(index=False))
+    gap_cols = ["attribute", "group", "n", "readmissions", "FNR", "FPR", "FNR_gap", "FNR_gap_low",
+                "FNR_gap_high", "FNR_gap_flag", "FPR_gap", "FPR_gap_low", "FPR_gap_high", "FPR_gap_flag"]
+    print(f"\nFairness audit ({final}; gaps are group minus reference, flagged when the interval excludes 0):")
+    print(fairness[gap_cols].round(3).to_string(index=False))
+    print("\nCost analysis per 1,000 discharges:")
+    cost_cols = ["scenario", "policy", "contacted_per_1000", "prevented_per_1000", "net_benefit_per_1000"]
+    print(policies[cost_cols].round(1).to_string(index=False))
+
+
+def run_test(train, test, pos_weight, thresholds, final, cv):
+    """Refit both final models on the training split and evaluate them once on the held-out patients."""
+    probas = {}
+    for name in KEPT_FEATURES:
+        model, cols = final_model(name, train, pos_weight)
+        probas[name] = model.fit(train[cols], train[TARGET]).predict_proba(test[cols])[:, 1]
+    audit_groups = add_fairness_groups(test)
+    metrics, fairness, policies = save_evaluation("test", test[TARGET], test[GROUP], probas, thresholds,
+                                                  final, audit_groups)
+    print_evaluation(metrics, fairness, policies, final)
+
+    held_out = pd.DataFrame({GROUP: test[GROUP], TARGET: test[TARGET],
+                             **{f"{name}_proba": p for name, p in probas.items()}}).join(audit_groups)
+    held_out.to_csv(PROCESSED_DIR / "test_predictions.csv", index=False)
+
+    def test_score(name, metric):      # "0.672 [0.661, 0.683]"
+        row = metrics[(metrics["model"] == name) & (metrics["metric"] == metric)].iloc[0]
+        return f"{row['estimate']:.3f} [{row['ci_low']:.3f}, {row['ci_high']:.3f}]"
+
+    def cv_score(name, metric):        # "0.672 ± 0.007"
+        return f"{cv.loc[name, (metric, 'mean')]:.3f} ± {cv.loc[name, (metric, 'std')]:.3f}"
+
+    comparison = pd.DataFrame([{
+        "model": name + (" (final)" if name == final else " (baseline)"),
+        "hyperparameters": describe_params(name),
+        "cv_roc_auc": cv_score(name, "roc_auc"), "cv_pr_auc": cv_score(name, "pr_auc"),
+        "test_roc_auc": test_score(name, "roc_auc"), "test_pr_auc": test_score(name, "pr_auc"),
+    } for name in KEPT_FEATURES])
+    comparison.to_csv(REPORT_DIR / "model_comparison.csv", index=False)
+    print("\nModel comparison (CV: mean ± SD over folds; test: estimate [95% interval]):")
+    print(comparison.to_string(index=False))
 
 
 if __name__ == "__main__":
+    flags = set(sys.argv[1:])
     df = load_clean()
     train, test = split_train_test(df)
     print(f"Train: {len(train):,} rows, {train[GROUP].nunique():,} patients")
@@ -166,49 +257,46 @@ if __name__ == "__main__":
 
     y, groups = train[TARGET], train[GROUP]
     pos_weight = (y == 0).sum() / (y == 1).sum()
-    lr_num, cat_cols = get_feature_lists(train, KEPT_FEATURES["logistic"])
-    xgb_num, _ = get_feature_lists(train, KEPT_FEATURES["xgboost"])
-    X_lr, X_xgb = train[lr_num + cat_cols], train[xgb_num + cat_cols]   # each model has its own inputs
 
-    if "--ablation" in sys.argv:      # experiment only; a plain run uses the features already decided
-        print("\nFeature ablation (5-fold grouped CV on train, same folds in every run):")
-        table = ablate_features(train, pos_weight)
-        print(table.round(4).to_string(index=False))
-        table.to_csv(ROOT / "reports" / "ablation_features.csv", index=False)
+    if flags & {"--ablation", "--mi", "--tune", "--smote"}:   # experiments only; nothing below runs
+        import experiments
+        experiments.run(flags, train, pos_weight)
+        sys.exit()
+    if "--interpret" in flags:
+        import interpret
+        interpret.run(train, pos_weight)
         sys.exit()
 
-    print("\nLogistic regression baseline (5-fold grouped CV on train):")
-    results = evaluate_cv(make_logistic(lr_num, cat_cols), X_lr, y, groups)
-    for metric, values in results.items():
-        print(f"  {metric:18s} mean={values.mean():.3f}  folds={values.round(3)}")
+    print("\nCross-validation of the final models (5 patient-grouped folds, training split):")
+    probas, scores = {}, []
+    for name in KEPT_FEATURES:
+        model, cols = final_model(name, train, pos_weight)
+        probas[name] = get_oof_proba(model, train[cols], y, groups)
+        scores.append(fold_scores(y, probas[name], groups).assign(model=name))
+    scores = pd.concat(scores, ignore_index=True)[["model", "fold", "roc_auc", "pr_auc"]]
+    scores.to_csv(REPORT_DIR / "cv_scores.csv", index=False)
+    cv = scores.groupby("model", sort=False)[["roc_auc", "pr_auc"]].agg(["mean", "std"])
+    print(cv.round(4).to_string())
 
-    print(f"\nXGBoost (scale_pos_weight={pos_weight:.2f}, 5-fold grouped CV on train):")
-    results = evaluate_cv(make_xgboost(xgb_num, cat_cols, pos_weight), X_xgb, y, groups)
-    for metric, values in results.items():
-        print(f"  {metric:18s} mean={values.mean():.3f}  folds={values.round(3)}")
+    final = cv[("pr_auc", "mean")].idxmax()      # model-lock rule: higher mean CV PR-AUC
+    print(f"\nFinal model: {final} (higher mean CV PR-AUC); baseline: {BASELINE}")
 
-    print("\nXGBoost threshold tuning (out-of-fold predictions on train):")
-    xgb_proba = get_oof_proba(make_xgboost(xgb_num, cat_cols, pos_weight), X_xgb, y, groups)
-    best_t = tune_threshold(y, xgb_proba)
-    for name, t in [("default", 0.5), ("F1-optimal", best_t),
-                    ("F2-optimal", tune_threshold(y, xgb_proba, beta=2))]:
-        s = summarize_threshold(y, xgb_proba, t)
-        print(f"  {name:11s} t={t:.3f}  recall={s['recall']:.3f}  precision={s['precision']:.3f}"
-              f"  FPR={s['fpr']:.3f}  flagged={s['flagged']:.1%}")
-
-    print(f"\nFairness audit (XGBoost, out-of-fold, threshold={THRESHOLD}):")
-    xgb_pred = (xgb_proba >= THRESHOLD).astype(int)
-    table = fairness_table(y, xgb_pred, add_fairness_groups(train))
+    thresholds = {name: recall_threshold(y, proba) for name, proba in probas.items()}
+    table = threshold_table(y, probas[final])
+    table.to_csv(REPORT_DIR / "threshold_oof.csv", index=False)
+    print(f"\nThreshold options for {final} (out-of-fold predictions):")
     print(table.round(3).to_string(index=False))
-    table.to_csv(ROOT / "reports" / "fairness_oof.csv", index=False)
 
-    gaps = table.groupby("attribute")[["FNR", "FPR"]].agg(lambda s: s.max() - s.min())
-    print("\nLargest gap within each attribute (flag if > 0.10):")
-    print(gaps.round(3))
+    print("\nOut-of-fold metrics with patient-bootstrap 95% intervals:")
+    audit_groups = add_fairness_groups(train)
+    results = save_evaluation("oof", y, groups, probas, thresholds, final, audit_groups)
+    print_evaluation(*results, final)
 
-    lr_proba = get_oof_proba(make_logistic(lr_num, cat_cols), X_lr, y, groups)
-    oof = pd.DataFrame({GROUP: groups, TARGET: y,
-                        "lr_proba": lr_proba, "xgb_proba": xgb_proba}
-                       ).join(add_fairness_groups(train))
+    oof = pd.DataFrame({GROUP: groups, TARGET: y, **{f"{name}_proba": p for name, p in probas.items()}}
+                       ).join(audit_groups)
     oof.to_csv(PROCESSED_DIR / "oof_predictions.csv", index=False)
     print(f"\nSaved out-of-fold predictions: {len(oof):,} rows")
+
+    if "--test" in flags:      # the one evaluation on the held-out patients; everything above is fixed
+        print("\nHeld-out test set: models refitted on the whole training split, thresholds from above.")
+        run_test(train, test, pos_weight, thresholds, final, cv)
