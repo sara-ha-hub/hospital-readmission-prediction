@@ -2,32 +2,80 @@
 
 This project builds a binary classifier that uses information available at discharge to predict whether a patient with diabetes will be readmitted within 30 days. A hospital could use the risk score to decide which patients get a follow-up call or a medication review after they go home.
 
-It is the final project for DADS 7275 (Machine Learning and Data Analytics) at Northeastern University. The work is in progress: the data pipeline, two models, threshold selection and a first fairness audit are done. Tuning, interpretation, confidence intervals and the test-set evaluation come next (see [Status](#status)).
+It is the final project for DADS 7275 (Machine Learning and Data Analytics) at Northeastern University. Modeling, interpretation, the fairness audit, the cost analysis and the one evaluation on the held-out test set are done (see [Status](#status)).
 
-## Results so far
+## Results
 
-All numbers come from 5-fold cross-validation on the training set, with folds grouped by patient. The test set has not been used yet.
+The final model is XGBoost; L1-regularized logistic regression is the baseline. Both were selected and tuned with 5-fold cross-validation on the training split, with folds grouped by patient. The test set (20% of patients) was used once, after the model, the threshold, the evaluation code and the cost assumptions were fixed.
 
-| Metric | Logistic regression (L1) | XGBoost |
+| Metric | Logistic regression (baseline) | XGBoost (final) |
 |---|---|---|
-| ROC-AUC (mean ± SD over folds) | 0.665 ± 0.007 | 0.672 ± 0.008 |
-| PR-AUC / average precision | 0.213 | 0.224 |
-| Recall at threshold 0.5 | 0.539 | 0.574 |
-| Precision at threshold 0.5 | 0.182 | 0.184 |
-| Share of stays flagged at 0.5 | 33.7% | 35.5% |
-| Top-decile lift | 2.26 | 2.35 |
+| ROC-AUC, CV mean ± SD | 0.665 ± 0.007 | 0.674 ± 0.008 |
+| PR-AUC, CV mean ± SD | 0.213 ± 0.013 | 0.228 ± 0.015 |
+| ROC-AUC, test | 0.663 [0.650, 0.676] | 0.671 [0.657, 0.684] |
+| PR-AUC, test | 0.218 [0.201, 0.239] | 0.231 [0.212, 0.253] |
+| Recall, test | 0.612 [0.589, 0.635] | 0.609 [0.587, 0.631] |
+| Precision, test | 0.175 [0.165, 0.185] | 0.180 [0.170, 0.190] |
+| False-positive rate, test | 0.371 [0.362, 0.379] | 0.357 [0.349, 0.366] |
+| Share of stays flagged, test | 39.8% | 38.6% |
+| Top-decile lift, test | 2.29 [2.13, 2.48] | 2.39 [2.23, 2.57] |
 
-The base rate is 11.4%, so a random guess has a PR-AUC of about 0.11. XGBoost is ahead of the baseline in every fold, but only by 0.002 to 0.009 in ROC-AUC. A paired patient-level bootstrap will test whether that gap is real.
+Brackets are 95% intervals from a patient-level bootstrap (2,000 resamples of patients, not stays). The base rate is 11.4%, so a random ranking has a PR-AUC of about 0.11.
 
-![ROC and precision-recall curves](reports/figures/oof_roc_pr.png)
+XGBoost is better than the baseline, but only slightly. On the test set the paired difference is +0.008 in ROC-AUC [0.003, 0.012] and +0.013 in PR-AUC [0.006, 0.020]. Both intervals exclude zero.
 
-The decision threshold is fixed at 0.5 on the out-of-fold predictions. Because XGBoost is trained with `scale_pos_weight = 7.78` (the negative-to-positive ratio), a 0.5 cut-off assumes that missing a readmission costs about 7.8 times as much as a false alarm. The F1-optimal (0.548) and F2-optimal (0.407) thresholds are kept for comparison.
+![ROC and precision-recall curves on the test set](reports/figures/test_roc_pr.png)
+
+### Project objectives
+
+| Objective | Target | Test-set result | Met? |
+|---|---|---|---|
+| O1. Predict readmission risk | ROC-AUC ≥ 0.65; paired interval of the difference to the baseline above 0 | 0.671; difference +0.008 [0.003, 0.012] | Yes |
+| O2. Find high-risk patients | Recall ≥ 0.60 with precision above the base rate | Recall 0.609, precision 0.180 | Yes |
+| O3. Prioritize patients | PR-AUC about twice the base rate; top-decile lift ≥ 2.0 | PR-AUC 0.231 (2.0 times the base rate); lift 2.39 | Yes |
+| O4. Explain the main risk factors | Stable, plausible top drivers | Nine of the top ten drivers are in the top ten of all five fold models | Yes |
+| O5. Verify fairness | Gaps reported with intervals | Two gaps are both distinguishable from zero and larger than 0.10 (see below) | Reported |
+| O6. Show practical value | Positive net benefit versus no intervention | Positive in all 27 combinations of the assumptions | Yes |
+
+### Decision threshold
+
+The threshold is the highest one whose out-of-fold recall is at least 0.60. For XGBoost that is 0.490. It is derived from the five fold models and then applied to the model refitted on the whole training split. At this threshold the model flags 38.6% of test stays and catches 60.9% of readmissions.
 
 ![Threshold trade-off](reports/figures/oof_threshold_tradeoff.png)
 
-The fairness audit compares the false-negative rate (missed readmissions) and the false-positive rate (false alarms) across race, gender and age at that single threshold. Race is not a model input; it is used only for this audit. Two gaps are above the 0.10 flag: the false-negative rate of the small Unknown-race group (151 readmissions), and the false-positive rate for patients aged 70 and older. These are point estimates. Bootstrap confidence intervals are planned.
+### What drives the predicted risk
 
-![Error rates by group](reports/figures/fairness_fnr_fpr.png)
+Prior inpatient stays and discharge disposition carry about a third of the model's total SHAP contribution. The ranking is stable: nine of the ten strongest variables are in the top ten of every fold model. Permutation importance and the logistic coefficients point to the same two variables.
+
+![SHAP importance](reports/figures/shap_importance.png)
+
+### Fairness audit
+
+The audit compares the false-negative rate (missed readmissions) and the false-positive rate (false alarms) across race, gender and age at the single global threshold. Race is not a model input; it is used only here. Each gap is a group's rate minus the rate of a reference group, and it is flagged only when its 95% interval excludes zero. The primary audit uses the test set; a secondary audit uses out-of-fold predictions of the training split, which has four times more data.
+
+- **Age.** Patients aged 70 and older get more false alarms than patients under 50: +0.186 [0.161, 0.212] on the test set. This is the largest gap, and both audits agree on it. They are not missed more often.
+- **Unknown race.** This small group (37 readmissions in the test set) gets fewer false alarms: −0.125 [−0.166, −0.083]. Its higher miss rate is flagged only in the larger secondary audit: +0.143 [0.061, 0.226].
+- **Everything else.** The other flagged gaps are smaller than 0.10. Gaps between African American and Caucasian patients are not distinguishable from zero in either audit.
+
+Twelve gaps are tested in each audit, so one false flag by chance would not be surprising.
+
+![Fairness gaps](reports/figures/fairness_gaps.png)
+
+### Cost analysis
+
+The analysis asks whether a follow-up program for flagged patients pays for itself. It counts actual true and false positives on the test set at the fixed threshold. Three assumptions were fixed beforehand, each with a low, base and high value: the hospital cost of one readmission ($15,200 / $18,000 / $19,900), the relative reduction in readmissions among contacted patients (9% / 18% / 27%) and the cost of the follow-up bundle per contacted patient ($104 / $150 / $200).
+
+| Policy (base case, per 1,000 discharges) | Patients contacted | Readmissions prevented | Net benefit |
+|---|---|---|---|
+| Model at the chosen threshold | 386 | 12.5 | $167,000 [$153,000, $181,000] |
+| Same number of randomly chosen patients | 386 | 7.9 | $85,000 |
+| Every patient | 1,000 | 20.5 | $219,000 |
+
+- The model-targeted program has a positive net benefit in all 27 combinations of the assumptions. In the pessimistic case it is the only policy of the three that does not lose money.
+- At the same follow-up capacity, the model prevents one readmission per 31 contacts; random contact prevents one per 49.
+- In the base case, contacting every patient has a higher net benefit than contacting only flagged patients. The model adds value when follow-up capacity is limited or when the intervention is expensive or weak, not otherwise.
+
+![Net benefit of three contact policies](reports/figures/cost_policies.png)
 
 ## Data
 
@@ -88,11 +136,20 @@ python scripts/figures.py
 
 | Script | What it does | Output |
 |---|---|---|
-| `data_prep.py` | Applies fixed row-level cleaning rules and creates the 30-day target | `data/processed/readmission_clean.csv` |
-| `pipeline.py` | Splits by patient, runs grouped cross-validation for both models, compares thresholds, runs the fairness audit | Printed metrics, `reports/fairness_oof.csv`, `data/processed/oof_predictions.csv` |
-| `figures.py` | Draws the figures from the saved out-of-fold predictions (no retraining) | `reports/figures/oof_*.png`, `reports/figures/fairness_fnr_fpr.png` |
+| `data_prep.py` | Applies fixed row-level cleaning rules, builds three row-wise features and creates the 30-day target | `data/processed/readmission_clean.csv` |
+| `pipeline.py` | Training split only: cross-validates the two final models, sets the threshold, computes bootstrap intervals, the fairness audit and the cost analysis | `reports/*_oof.csv`, `reports/cv_scores.csv`, `data/processed/oof_predictions.csv` |
+| `figures.py` | Writes the exploratory tables and draws all figures from saved tables and predictions (no retraining) | `reports/eda_*.csv`, `reports/figures/*.png` |
 
-`pipeline.py` trains each model several times, so it takes a few minutes. `figures.py` takes a few seconds.
+A plain `pipeline.py` run takes about five minutes and never touches the test set. The steps behind the decisions, and the test evaluation, run only when asked for:
+
+| Command | What it does | Output in `reports/` |
+|---|---|---|
+| `python scripts/pipeline.py --ablation` | Cross-validation with and without the new features, and with log-scaled visit counts | `ablation_features.csv` |
+| `python scripts/pipeline.py --mi` | Mutual-information feature selection inside the folds | `ablation_mi.csv` |
+| `python scripts/pipeline.py --tune` | Grid search for the baseline, random search for XGBoost | `tuning_*.csv` |
+| `python scripts/pipeline.py --smote` | SMOTE-NC instead of class weights | `smote_comparison.csv` |
+| `python scripts/pipeline.py --interpret` | SHAP values, permutation importance, coefficients and error analysis on the training folds | `shap_*.csv`, `permutation_importance.csv`, `lr_coefficients.csv`, `error_analysis.csv` |
+| `python scripts/pipeline.py --test` | The plain run, then the one evaluation on the held-out patients | `*_test.csv`, `model_comparison.csv` |
 
 ## Method
 
@@ -103,15 +160,33 @@ python scripts/figures.py
 - The target `readmit_30d` is 1 for readmission within 30 days and 0 otherwise.
 - `encounter_id`, `weight` (97% missing), `payer_code` (40% missing), two drugs that were never prescribed and ten drugs used in under 0.1% of stays are dropped.
 - ICD-9 diagnosis codes are mapped to nine clinical groups, following Strack et al. (2014). Age bands are replaced by their midpoints.
+- Three features are added: total visits in the prior year, the number of drugs with a dose change, and the number of distinct diagnosis groups.
 
-The result has 99,340 stays from 69,987 patients and 35 columns, with 11.4% positives.
+The result has 99,340 stays from 69,987 patients and 38 columns, with 11.4% positives.
 
 **Modeling (`pipeline.py`).**
 
 - About 23% of patients have more than one stay. To keep a patient's stays from appearing on both sides of a split, 20% of patients are held out as a test set and all cross-validation uses `StratifiedGroupKFold` on `patient_nbr`.
 - Scaling, one-hot encoding and grouping of rare categories run inside a scikit-learn `Pipeline`, so they are fit on the training folds only.
-- Models: L1-regularized logistic regression with balanced class weights (baseline), and XGBoost with `scale_pos_weight`.
-- The threshold is chosen on out-of-fold predictions. The test set will be used once, after the model and threshold are fixed.
+- Models: L1-regularized logistic regression with balanced class weights (baseline), and XGBoost with `scale_pos_weight`. The final model is the one with the higher mean cross-validated PR-AUC.
+- Hyperparameters: a grid over six values of `C` for the baseline, and 30 random draws over six XGBoost parameters, both scored by PR-AUC in the same folds. The hand-set starting values were candidates too. `reports/tuning_search_space.csv` lists the ranges and the chosen values.
+- Class imbalance is handled with class weights and the threshold, not with resampling.
+
+**Evaluation (`evaluation.py`).**
+
+- Every interval comes from one patient-level bootstrap: patients are resampled, all their stays move together, and every statistic is computed on the same 2,000 resamples.
+- A single global threshold is used for all groups. Group-specific thresholds would require using race, gender or age when deciding who gets follow-up.
+- Interpretation uses the training folds only: each fold model is explained on the fold it did not see.
+
+**Tested and not adopted.** Each has a table in `reports/`.
+
+| Idea | Result | Decision |
+|---|---|---|
+| Three new features for the baseline | PR-AUC −0.0001 | Not kept for the baseline; kept for XGBoost (+0.0002) |
+| Log-scaled visit counts for the baseline | PR-AUC −0.006 | Not kept |
+| Mutual-information selection (top 75% or 50% of columns) | At most +0.0002, within fold noise | Not adopted |
+| SMOTE-NC instead of class weights | ROC-AUC 0.628 against 0.674; PR-AUC 0.188 against 0.228 | Not adopted |
+| Random forest as a third model | Not run | Dropped: the two models are already almost level |
 
 ## Project structure
 
@@ -121,11 +196,14 @@ hospital-readmission-prediction/
 │   ├── raw/               # diabetic_data.csv, IDS_mapping.csv from UCI
 │   └── processed/         # created by the scripts
 ├── scripts/
-│   ├── data_prep.py       # row-level cleaning and target
-│   ├── pipeline.py        # split, cross-validation, threshold, fairness audit
-│   └── figures.py         # report figures from saved predictions
+│   ├── data_prep.py       # row-level cleaning, new features and target
+│   ├── pipeline.py        # split, models, cross-validation, threshold; entry point for all flags
+│   ├── evaluation.py      # metrics, patient-level bootstrap, fairness gaps, cost analysis
+│   ├── experiments.py     # ablations, hyperparameter search, SMOTE-NC comparison
+│   ├── interpret.py       # SHAP, permutation importance, coefficients, error analysis
+│   └── figures.py         # exploratory tables and all figures
 ├── reports/
-│   ├── fairness_oof.csv   # error rates by group
+│   ├── *.csv              # result tables (see "How to run")
 │   └── figures/           # PNG figures
 ├── app/
 │   └── app.py             # Streamlit app (planned, still empty)
@@ -138,21 +216,21 @@ hospital-readmission-prediction/
 
 Done:
 
-- [x] Row-level data cleaning
+- [x] Row-level data cleaning and three engineered features
 - [x] Patient-grouped train/test split and cross-validation
-- [x] Logistic regression baseline and XGBoost
-- [x] Threshold comparison on out-of-fold predictions
-- [x] Fairness audit (point estimates)
-- [x] Figures for the mid-project report
+- [x] Exploratory analysis on the training split
+- [x] Logistic regression baseline and XGBoost, with hyperparameter search
+- [x] Feature ablation, mutual-information selection and SMOTE-NC as comparisons
+- [x] Decision threshold from out-of-fold predictions
+- [x] Patient-level bootstrap intervals for all metrics and for the difference between the models
+- [x] Fairness audit with signed gaps and intervals (test set and out-of-fold)
+- [x] SHAP values, permutation importance, logistic coefficients and error analysis
+- [x] Cost analysis of a follow-up program
+- [x] One evaluation on the test set
 
 Next:
 
-- [ ] Tune XGBoost and add a random forest
-- [ ] SMOTE-NC as a comparison to class weights
-- [ ] SHAP values and logistic coefficients
-- [ ] Patient-level bootstrap confidence intervals for model differences and fairness gaps
-- [ ] One evaluation on the test set
-- [ ] Cost analysis of a follow-up program
+- [ ] Course notebook and final report
 - [ ] Streamlit app
 
 ## References
