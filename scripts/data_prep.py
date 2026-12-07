@@ -86,6 +86,21 @@ RARE_MEDS = [                    # each prescribed in fewer than 0.1% of encount
     "glimepiride-pioglitazone", "metformin-rosiglitazone", "metformin-pioglitazone",
 ]
 AGE_MIDPOINT = {f"[{i}-{i + 10})": i + 5 for i in range(0, 100, 10)}  # "[70-80)" -> 75
+COMMON_MEDS = [
+    "metformin", "repaglinide", "nateglinide", "glimepiride", "glipizide", "glyburide",
+    "pioglitazone", "rosiglitazone", "acarbose", "insulin", "glyburide-metformin",
+]
+PRIOR_VISIT_COLS = ["number_outpatient", "number_emergency", "number_inpatient"]
+
+
+def add_features(df):
+    """Three row-wise features. Each uses only its own row and never the target."""
+    df["n_prior_visits"] = df[PRIOR_VISIT_COLS].sum(axis=1)             # all visits in the prior year
+    all_meds = COMMON_MEDS + RARE_MEDS                                  # all 21 drugs that were ever used
+    df["n_med_changes"] = df[all_meds].isin(["Up", "Down"]).sum(axis=1)  # drugs with a dose change
+    diag = df[DIAG_COLS]
+    df["n_diag_groups"] = diag.where(diag != "Missing").nunique(axis=1)  # distinct groups in diag_1-3
+    return df
 
 
 def finalize(df):
@@ -99,6 +114,7 @@ def build_clean_data():
     df = filter_rows(df)
     df = clean_columns(df)
     df = group_diagnoses(df)
+    df = add_features(df)        # needs the diagnosis groups, and the rare drugs before they are dropped
     df = finalize(df)
     return df
 
