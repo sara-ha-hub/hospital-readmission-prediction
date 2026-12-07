@@ -80,7 +80,11 @@ def coefficient_table(coef_folds):
 
 
 def age_table(shap_values, train):
-    """How much of the score comes from age itself, by age band (mean log-odds contributions)."""
+    """Mean SHAP contribution of age and of all other inputs, by age band (log-odds).
+
+    SHAP values are measured from each fold model's expected value, which is not added back, so
+    "total" is the mean fold-centered margin of the band, not the raw margin.
+    """
     bands = pl.add_fairness_groups(train)["age_band"]
     parts = pd.DataFrame({"age": shap_values["age"], "all_other_inputs": shap_values.drop(columns="age").sum(axis=1)})
     table = parts.groupby(bands).mean().assign(n=bands.value_counts()).loc[["<50", "50-69", "70+"]]
