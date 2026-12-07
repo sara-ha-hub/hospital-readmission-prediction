@@ -16,7 +16,7 @@ The final model is XGBoost; L1-regularized logistic regression is the baseline. 
 | PR-AUC, test | 0.218 [0.201, 0.239] | 0.231 [0.212, 0.253] |
 | Recall, test | 0.612 [0.589, 0.635] | 0.609 [0.587, 0.631] |
 | Precision, test | 0.175 [0.165, 0.185] | 0.180 [0.170, 0.190] |
-| False-positive rate, test | 0.371 [0.362, 0.379] | 0.357 [0.349, 0.366] |
+| False-positive rate, test | 0.371 [0.362, 0.379] | 0.358 [0.349, 0.366] |
 | Share of stays flagged, test | 39.8% | 38.6% |
 | Top-decile lift, test | 2.29 [2.13, 2.48] | 2.39 [2.23, 2.57] |
 
@@ -150,6 +150,26 @@ A plain `pipeline.py` run takes about five minutes and never touches the test se
 | `python scripts/pipeline.py --smote` | SMOTE-NC instead of class weights | `smote_comparison.csv` |
 | `python scripts/pipeline.py --interpret` | SHAP values, permutation importance, coefficients and error analysis on the training folds | `shap_*.csv`, `permutation_importance.csv`, `lr_coefficients.csv`, `error_analysis.csv` |
 | `python scripts/pipeline.py --test` | The plain run, then the one evaluation on the held-out patients | `*_test.csv`, `model_comparison.csv` |
+| `python scripts/pipeline.py --save-model` | Fits the final model on the training split and saves it for the app | `models/final_model.joblib` (not in git) |
+
+### Run the notebook
+
+`notebooks/readmission_final.ipynb` contains the whole pipeline in one file, from the raw data to the test evaluation, with an explanation before each step. It does not import the scripts and writes nothing into the project; its last cell checks its tables against the saved ones in `reports/`.
+
+```bash
+jupyter notebook notebooks/readmission_final.ipynb
+```
+
+Choose **Restart & Run All**. A full run retrains the models several hundred times and takes 20 to 25 minutes on a 10-core laptop. Setting `RUN_EXPERIMENTS = False` in the setup cell skips the experiments and brings it down to about 8 minutes.
+
+### Run the app
+
+The app shows the risk score for one hospital stay. It asks for the ten inputs that matter most to the model and fills the rest with the values of a typical patient. It is an educational demo, not a tool for clinical use.
+
+```bash
+python scripts/pipeline.py --save-model
+streamlit run app/app.py
+```
 
 ## Method
 
@@ -202,11 +222,14 @@ hospital-readmission-prediction/
 │   ├── experiments.py     # ablations, hyperparameter search, SMOTE-NC comparison
 │   ├── interpret.py       # SHAP, permutation importance, coefficients, error analysis
 │   └── figures.py         # exploratory tables and all figures
+├── notebooks/
+│   └── readmission_final.ipynb   # the whole pipeline in one executed notebook
 ├── reports/
 │   ├── *.csv              # result tables (see "How to run")
 │   └── figures/           # PNG figures
 ├── app/
-│   └── app.py             # Streamlit app (planned, still empty)
+│   └── app.py             # Streamlit demo app
+├── models/                # not in git; created by pipeline.py --save-model
 ├── requirements.txt
 └── README.md
 ```
@@ -227,11 +250,12 @@ Done:
 - [x] SHAP values, permutation importance, logistic coefficients and error analysis
 - [x] Cost analysis of a follow-up program
 - [x] One evaluation on the test set
+- [x] Stand-alone notebook with the whole pipeline
+- [x] Streamlit demo app
 
 Next:
 
-- [ ] Course notebook and final report
-- [ ] Streamlit app
+- [ ] Final report
 
 ## References
 
