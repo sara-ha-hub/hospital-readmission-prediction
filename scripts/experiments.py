@@ -6,7 +6,7 @@ then recorded as a constant at the top of pipeline.py.
 
 Order in which they were run: feature ablation and mutual-information selection with the
 hand-set hyperparameters below, then the hyperparameter search, then the SMOTE-NC comparison
-with the tuned model.
+with the tuned model. The class-weight check was added afterwards and changes no decision.
 """
 from functools import partial
 import numpy as np
@@ -15,6 +15,7 @@ from imblearn.over_sampling import SMOTENC
 from imblearn.pipeline import Pipeline as SamplerPipeline
 from sklearn.compose import ColumnTransformer
 from sklearn.feature_selection import SelectPercentile, mutual_info_classif
+from sklearn.metrics import average_precision_score, roc_auc_score
 from sklearn.model_selection import GridSearchCV, RandomizedSearchCV
 from sklearn.preprocessing import OneHotEncoder, StandardScaler
 from xgboost import XGBClassifier
@@ -172,8 +173,40 @@ def compare_smote(train, pos_weight):
     return pd.DataFrame(rows).rename(columns={"variant": "imbalance_handling"})
 
 
+def check_fold_weight(train, pos_weight):
+    """Robustness check: does it matter that the class weight is one ratio from all training labels?
+
+    The final XGBoost is scored twice in the same five folds: with the single ratio used everywhere
+    else, and with the ratio recomputed from each fold's own training labels. Nothing is changed by
+    this check; the final model is fitted on the whole training split, where the two ratios coincide.
+    """
+    y, groups = train[pl.TARGET], train[pl.GROUP]
+    cols = pl.final_model("xgboost", train, pos_weight)[1]
+    rows = []
+    for fold, (fit, val) in enumerate(pl.cv_folds(y, groups), start=1):
+        own_weight = (y.iloc[fit] == 0).sum() / (y.iloc[fit] == 1).sum()
+        row = {"fold": fold, "weight_all_labels": pos_weight, "weight_fold_labels": own_weight}
+        for label, weight in [("all_labels", pos_weight), ("fold_labels", own_weight)]:
+            model = pl.final_model("xgboost", train, weight)[0]
+            model.fit(train.iloc[fit][cols], y.iloc[fit])
+            proba = model.predict_proba(train.iloc[val][cols])[:, 1]
+            row[f"roc_auc_{label}"] = roc_auc_score(y.iloc[val], proba)
+            row[f"pr_auc_{label}"] = average_precision_score(y.iloc[val], proba)
+        rows.append(row)
+    table = pd.DataFrame(rows)
+    for score in ("roc_auc", "pr_auc"):
+        table[f"{score}_difference"] = table[f"{score}_fold_labels"] - table[f"{score}_all_labels"]
+    return table
+
+
 def run(flags, train, pos_weight):
     pd.set_option("display.width", 250)
+    if "--weight-check" in flags:
+        table = check_fold_weight(train, pos_weight)
+        table.to_csv(pl.REPORT_DIR / "pos_weight_check.csv", index=False)
+        print("\nClass weight from all training labels vs from each fold's labels (final XGBoost):\n"
+              + table.round(5).to_string(index=False))
+        print(table.filter(like="difference").agg(["mean", "min", "max"]).round(5).to_string())
     if "--ablation" in flags:
         table = ablate_features(train, pos_weight)
         table.to_csv(pl.REPORT_DIR / "ablation_features.csv", index=False)

@@ -6,6 +6,7 @@ the cost analysis. Flags run the experiments behind each decision, the interpret
 and, once, the evaluation on the held-out patients:
 
     python scripts/pipeline.py --ablation | --mi | --tune | --smote    experiments.py
+    python scripts/pipeline.py --weight-check                          experiments.py (robustness check)
     python scripts/pipeline.py --interpret                             interpret.py
     python scripts/pipeline.py --test                                  held-out evaluation
     python scripts/pipeline.py --save-model                            fitted final model for the app
@@ -104,7 +105,11 @@ def make_logistic(num_cols, cat_cols, log_cols=(), **params):
 
 
 def make_xgboost(num_cols, cat_cols, pos_weight, **params):
-    """Gradient-boosted trees; class imbalance handled with scale_pos_weight."""
+    """Gradient-boosted trees; class imbalance handled with scale_pos_weight.
+
+    pos_weight is one ratio (negatives per positive) computed from all training labels and reused
+    in every CV fold. reports/pos_weight_check.csv compares this with fold-specific ratios.
+    """
     return Pipeline([
         ("prep", make_preprocessor(num_cols, cat_cols)),
         ("clf", XGBClassifier(**{**XGB_PARAMS, **params},
@@ -282,7 +287,7 @@ if __name__ == "__main__":
     y, groups = train[TARGET], train[GROUP]
     pos_weight = (y == 0).sum() / (y == 1).sum()
 
-    if flags & {"--ablation", "--mi", "--tune", "--smote"}:   # experiments only; nothing below runs
+    if flags & {"--ablation", "--mi", "--tune", "--smote", "--weight-check"}:   # experiments only
         import experiments
         experiments.run(flags, train, pos_weight)
         sys.exit()
