@@ -8,6 +8,7 @@ and, once, the evaluation on the held-out patients:
     python scripts/pipeline.py --ablation | --mi | --tune | --smote    experiments.py
     python scripts/pipeline.py --interpret                             interpret.py
     python scripts/pipeline.py --test                                  held-out evaluation
+    python scripts/pipeline.py --save-model                            fitted final model for the app
 """
 import sys
 from pathlib import Path
@@ -25,6 +26,7 @@ from evaluation import classification_metrics, cost_tables, evaluate
 ROOT = Path(__file__).resolve().parents[1]
 PROCESSED_DIR = ROOT / "data" / "processed"
 REPORT_DIR = ROOT / "reports"
+MODEL_FILE = ROOT / "models" / "final_model.joblib"
 RANDOM_STATE = 42
 RECALL_TARGET = 0.60   # the threshold is the highest one whose out-of-fold recall reaches this
 
@@ -214,6 +216,28 @@ def print_evaluation(metrics, fairness, policies, final):
     print(policies[cost_cols].round(1).to_string(index=False))
 
 
+def save_model(train, pos_weight):
+    """Fit the final model on the whole training split and save it with what the app needs.
+
+    Nothing is re-decided here: the model name and the threshold are read from the saved tables.
+    """
+    import joblib
+    final, threshold = load_decision()
+    model, cols = final_model(final, train, pos_weight)
+    X = train[cols]
+    model.fit(X, train[TARGET])
+    numeric = NUM_COLS + NEW_FEATURES
+    bundle = {
+        "model": model, "name": final, "threshold": float(threshold), "columns": cols,
+        # typical patient: median of each numeric input, most frequent level of each categorical input
+        "defaults": {c: (float(X[c].median()) if c in numeric else X[c].mode().iloc[0]) for c in cols},
+        "levels": {c: sorted(X[c].unique().tolist()) for c in cols if c not in numeric},
+    }
+    MODEL_FILE.parent.mkdir(exist_ok=True)
+    joblib.dump(bundle, MODEL_FILE)
+    print(f"Saved {final} (threshold {threshold:.3f}) to {MODEL_FILE.relative_to(ROOT)}")
+
+
 def run_test(train, test, pos_weight, thresholds, final, cv):
     """Refit both final models on the training split and evaluate them once on the held-out patients."""
     probas = {}
@@ -265,6 +289,10 @@ if __name__ == "__main__":
     if "--interpret" in flags:
         import interpret
         interpret.run(train, pos_weight)
+        sys.exit()
+    if "--save-model" in flags:
+        import pipeline      # the importable copy of this file, so the saved model can be loaded elsewhere
+        pipeline.save_model(train, pos_weight)
         sys.exit()
 
     print("\nCross-validation of the final models (5 patient-grouped folds, training split):")
