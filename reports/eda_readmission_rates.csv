@@ -1,0 +1,52 @@
+variable,group,n,readmissions,readmit_rate
+Overall,All training stays,79473,9051,0.11388773545732513
+Age,0-9,125,3,0.024
+Age,10-19,576,33,0.057291666666666664
+Age,20-29,1337,207,0.15482423335826478
+Age,30-39,3011,331,0.10993025572899369
+Age,40-49,7704,869,0.11279854620976117
+Age,50-59,13634,1289,0.09454305412938242
+Age,60-69,17553,1987,0.11320002278812738
+Age,70-79,20318,2450,0.12058273452111429
+Age,80-89,13171,1658,0.12588262090957406
+Age,90-99,2044,224,0.1095890410958904
+Admission type,All other codes,266,19,0.07142857142857142
+Admission type,Elective,15018,1555,0.10354241576774537
+Admission type,Emergency,41741,4963,0.11889988260942479
+Admission type,Not available (code 5),3753,406,0.10818012256861177
+Admission type,Not recorded (code 6),4195,461,0.1098927294398093
+Admission type,Urgent,14500,1647,0.11358620689655173
+Discharge disposition,All other codes,657,108,0.1643835616438356
+Discharge disposition,Another short-term hospital,1683,264,0.1568627450980392
+Discharge disposition,Home,48241,4481,0.09288779254161399
+Discharge disposition,Home with home health service,10314,1306,0.12662400620515804
+Discharge disposition,Intermediate care facility,663,82,0.12368024132730016
+Discharge disposition,Left against medical advice,505,74,0.14653465346534653
+Discharge disposition,Not mapped (code 25),789,80,0.10139416983523447
+Discharge disposition,Not recorded (code 18),2961,378,0.1276595744680851
+Discharge disposition,Other inpatient institution,949,201,0.21180189673340358
+Discharge disposition,Rehabilitation facility,1592,442,0.2776381909547739
+Discharge disposition,Skilled nursing facility,11119,1635,0.14704559762568575
+Prior inpatient stays,0,53065,4563,0.08598888156035052
+Prior inpatient stays,1,15156,1996,0.1316970176827659
+Prior inpatient stays,2,5798,1050,0.18109692997585375
+Prior inpatient stays,3+,5454,1442,0.2643931059772644
+Prior emergency visits,0,70629,7545,0.10682580809582466
+Prior emergency visits,1,5917,864,0.14601994253844855
+Prior emergency visits,2,1615,309,0.1913312693498452
+Prior emergency visits,3+,1312,333,0.2538109756097561
+Prior outpatient visits,0,66299,7217,0.10885533718457292
+Prior outpatient visits,1,6800,966,0.14205882352941177
+Prior outpatient visits,2,2835,407,0.14356261022927688
+Prior outpatient visits,3+,3539,461,0.13026278609776773
+Total prior visits (new feature),0,43747,3638,0.08315998811347064
+Total prior visits (new feature),1,15588,1827,0.11720554272517321
+Total prior visits (new feature),2,7782,1175,0.15098946286301723
+Total prior visits (new feature),3-4,7319,1211,0.16545976226260417
+Total prior visits (new feature),5+,5037,1200,0.23823704586063132
+Medications changed (new feature),0,57862,6158,0.1064256334036155
+Medications changed (new feature),1,20466,2755,0.13461350532590638
+Medications changed (new feature),2+,1145,138,0.1205240174672489
+Diagnosis groups (new feature),1,8603,857,0.09961641287922818
+Diagnosis groups (new feature),2,37892,4432,0.11696400295576903
+Diagnosis groups (new feature),3,32978,3762,0.11407605070046697

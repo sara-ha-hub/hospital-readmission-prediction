@@ -1,0 +1,10 @@
+column,kind,share
+weight,missing,0.9685847925633315
+medical_specialty,missing,0.49082208203132677
+payer_code,missing,0.395574160328597
+race,missing,0.022335554114340742
+diag_3,missing,0.013983059174970029
+diag_2,missing,0.0035178743391702533
+diag_1,missing,0.0002063557573256294
+max_glu_serum,test not done,0.9474677200636755
+A1Cresult,test not done,0.8327732248491637
