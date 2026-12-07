@@ -177,11 +177,14 @@ def check_fold_weight(train, pos_weight):
     """Robustness check: does it matter that the class weight is one ratio from all training labels?
 
     The final XGBoost is scored twice in the same five folds: with the single ratio used everywhere
-    else, and with the ratio recomputed from each fold's own training labels. Nothing is changed by
-    this check; the final model is fitted on the whole training split, where the two ratios coincide.
+    else, and with the ratio recomputed from each fold's own training labels. The check also applies
+    the recall rule to both sets of out-of-fold predictions, to see whether the threshold would move.
+    Nothing is changed by this check; the final model is fitted on the whole training split, where
+    the two ratios coincide.
     """
     y, groups = train[pl.TARGET], train[pl.GROUP]
     cols = pl.final_model("xgboost", train, pos_weight)[1]
+    oof = {"all_labels": np.zeros(len(train)), "fold_labels": np.zeros(len(train))}
     rows = []
     for fold, (fit, val) in enumerate(pl.cv_folds(y, groups), start=1):
         own_weight = (y.iloc[fit] == 0).sum() / (y.iloc[fit] == 1).sum()
@@ -190,12 +193,18 @@ def check_fold_weight(train, pos_weight):
             model = pl.final_model("xgboost", train, weight)[0]
             model.fit(train.iloc[fit][cols], y.iloc[fit])
             proba = model.predict_proba(train.iloc[val][cols])[:, 1]
+            oof[label][val] = proba
             row[f"roc_auc_{label}"] = roc_auc_score(y.iloc[val], proba)
             row[f"pr_auc_{label}"] = average_precision_score(y.iloc[val], proba)
         rows.append(row)
     table = pd.DataFrame(rows)
     for score in ("roc_auc", "pr_auc"):
         table[f"{score}_difference"] = table[f"{score}_fold_labels"] - table[f"{score}_all_labels"]
+    # The decision threshold that the recall rule gives for each set of out-of-fold predictions
+    # (one value per column, repeated in every row).
+    for label, proba in oof.items():
+        table[f"threshold_{label}"] = pl.recall_threshold(y, proba)
+    table["threshold_difference"] = table["threshold_fold_labels"] - table["threshold_all_labels"]
     return table
 
 
@@ -206,7 +215,11 @@ def run(flags, train, pos_weight):
         table.to_csv(pl.REPORT_DIR / "pos_weight_check.csv", index=False)
         print("\nClass weight from all training labels vs from each fold's labels (final XGBoost):\n"
               + table.round(5).to_string(index=False))
-        print(table.filter(like="difference").agg(["mean", "min", "max"]).round(5).to_string())
+        print(table.filter(regex="auc_difference").agg(["mean", "min", "max"]).round(5).to_string())
+        first = table.iloc[0]
+        print(f"Recall-rule threshold: {first['threshold_all_labels']:.6f} with the shared weight, "
+              f"{first['threshold_fold_labels']:.6f} with fold-specific weights "
+              f"(difference {first['threshold_difference']:+.6f})")
     if "--ablation" in flags:
         table = ablate_features(train, pos_weight)
         table.to_csv(pl.REPORT_DIR / "ablation_features.csv", index=False)
