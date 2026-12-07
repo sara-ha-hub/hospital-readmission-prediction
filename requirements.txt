@@ -95,6 +95,7 @@ sklearn-compat==0.1.6
 slicer==0.0.8
 soupsieve==2.9.2
 stack-data==0.6.3
+streamlit==1.68.0
 terminado==0.18.1
 threadpoolctl==3.6.0
 tinycss2==1.5.1
