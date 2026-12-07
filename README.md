@@ -120,8 +120,6 @@ hospital-readmission-prediction/
 ├── data/                  # not in git; see "Data" above
 │   ├── raw/               # diabetic_data.csv, IDS_mapping.csv from UCI
 │   └── processed/         # created by the scripts
-├── notebooks/
-│   └── 01_eda.ipynb       # early exploration (first stay per patient only)
 ├── scripts/
 │   ├── data_prep.py       # row-level cleaning and target
 │   ├── pipeline.py        # split, cross-validation, threshold, fairness audit
@@ -135,7 +133,6 @@ hospital-readmission-prediction/
 └── README.md
 ```
 
-The notebook is the first exploration of the data. It keeps only each patient's first stay and fits preprocessing on the full dataset, so its model results are not comparable with the scripts. The figures `roc_curves.png`, `threshold_tradeoff.png`, `confusion_matrix.png` and `feature_importance.png` come from that notebook.
 
 ## Status
 
