@@ -20,7 +20,9 @@ The final model is XGBoost; L1-regularized logistic regression is the baseline. 
 | Share of stays flagged, test | 39.8% | 38.6% |
 | Top-decile lift, test | 2.29 [2.13, 2.48] | 2.39 [2.23, 2.57] |
 
-Brackets are 95% intervals from a patient-level bootstrap (2,000 resamples of patients, not stays). The base rate is 11.4%, so a random ranking has a PR-AUC of about 0.11.
+Brackets are 95% intervals from a patient-level bootstrap (2,000 resamples of patients, not stays). PR-AUC means average precision (`average_precision_score`) throughout. The base rate is 11.4%, so a random ranking has a PR-AUC of about 0.11.
+
+The outcome is an inpatient readmission within 30 days as recorded in the dataset (code `<30`). Planned returns cannot be told apart from unplanned ones, and readmissions outside the participating hospitals are not recorded.
 
 XGBoost is better than the baseline, but only slightly. On the test set the paired difference is +0.008 in ROC-AUC [0.003, 0.012] and +0.013 in PR-AUC [0.006, 0.020]. Both intervals exclude zero.
 
@@ -57,23 +59,24 @@ The audit compares the false-negative rate (missed readmissions) and the false-p
 - **Unknown race.** This small group (37 readmissions in the test set) gets fewer false alarms: −0.125 [−0.166, −0.083]. Its higher miss rate is flagged only in the larger secondary audit: +0.143 [0.061, 0.226].
 - **Everything else.** The other flagged gaps are smaller than 0.10. Gaps between African American and Caucasian patients are not distinguishable from zero in either audit.
 
-Twelve gaps are tested in each audit, so one false flag by chance would not be surprising.
+The intervals are pointwise: twelve gaps are examined in each audit without adjustment, so an occasional flag would be expected by chance. The secondary audit uses data on which the model was selected. The audit describes these gaps; it does not establish their causes.
 
 ![Fairness gaps](reports/figures/fairness_gaps.png)
 
 ### Cost analysis
 
-The analysis asks whether a follow-up program for flagged patients pays for itself. It counts actual true and false positives on the test set at the fixed threshold. Three assumptions were fixed beforehand, each with a low, base and high value: the hospital cost of one readmission ($15,200 / $18,000 / $19,900), the relative reduction in readmissions among contacted patients (9% / 18% / 27%) and the cost of the follow-up bundle per contacted patient ($104 / $150 / $200).
+The analysis asks whether a follow-up program for flagged patients would pay for itself. It counts actual true and false positives on the test set at the fixed threshold and applies three assumptions that were fixed beforehand, each with a low, base and high value: the hospital cost of one readmission ($15,200 / $18,000 / $19,900), the relative reduction in readmissions among contacted patients (9% / 18% / 27%) and the cost of the follow-up bundle per contacted patient ($104 / $150 / $200). Every figure below is an estimate under these assumptions, not an observed outcome.
 
-| Policy (base case, per 1,000 discharges) | Patients contacted | Readmissions prevented | Net benefit |
+| Policy (base case, per 1,000 discharges) | Patients contacted | Estimated readmissions prevented | Estimated net benefit |
 |---|---|---|---|
 | Model at the chosen threshold | 386 | 12.5 | $167,000 [$153,000, $181,000] |
 | Same number of randomly chosen patients | 386 | 7.9 | $85,000 |
 | Every patient | 1,000 | 20.5 | $219,000 |
 
-- The model-targeted program has a positive net benefit in all 27 combinations of the assumptions. In the pessimistic case it is the only policy of the three that does not lose money.
-- At the same follow-up capacity, the model prevents one readmission per 31 contacts; random contact prevents one per 49.
-- In the base case, contacting every patient has a higher net benefit than contacting only flagged patients. The model adds value when follow-up capacity is limited or when the intervention is expensive or weak, not otherwise.
+- The model-targeted policy has a positive estimated net benefit in all 27 combinations of the assumptions. In the pessimistic case it is the only policy of the three with a positive estimate.
+- Under the assumed 18% relative reduction, the model-targeted policy would prevent an estimated one readmission per 31 contacts; random contact of the same number of patients, one per 49.
+- In the base case, contacting every patient has a higher estimated net benefit than contacting only flagged patients. The model adds value when follow-up capacity is limited or when the intervention is more expensive or less effective than assumed.
+- The interval reflects only the sampling of patients; the assumed effect and unit costs are held fixed. The readmission cost is an average resource cost, not the savings a hospital would realize, and the effect comes from trials of patients discharged home.
 
 ![Net benefit of three contact policies](reports/figures/cost_policies.png)
 
@@ -148,19 +151,20 @@ A plain `pipeline.py` run takes about five minutes and never touches the test se
 | `python scripts/pipeline.py --mi` | Mutual-information feature selection inside the folds | `ablation_mi.csv` |
 | `python scripts/pipeline.py --tune` | Grid search for the baseline, random search for XGBoost | `tuning_*.csv` |
 | `python scripts/pipeline.py --smote` | SMOTE-NC instead of class weights | `smote_comparison.csv` |
+| `python scripts/pipeline.py --weight-check` | Robustness check: class weight from each fold's own labels | `pos_weight_check.csv` |
 | `python scripts/pipeline.py --interpret` | SHAP values, permutation importance, coefficients and error analysis on the training folds | `shap_*.csv`, `permutation_importance.csv`, `lr_coefficients.csv`, `error_analysis.csv` |
 | `python scripts/pipeline.py --test` | The plain run, then the one evaluation on the held-out patients | `*_test.csv`, `model_comparison.csv` |
 | `python scripts/pipeline.py --save-model` | Fits the final model on the training split and saves it for the app | `models/final_model.joblib` (not in git) |
 
 ### Run the notebook
 
-`notebooks/readmission_final.ipynb` contains the whole pipeline in one file, from the raw data to the test evaluation, with an explanation before each step. It does not import the scripts and writes nothing into the project; its last cell checks its tables against the saved ones in `reports/`.
+`notebooks/readmission_final.ipynb` contains the whole pipeline in one file, from the raw data to the test evaluation, with an explanation before each step. It does not import the scripts and writes nothing into the project. It needs only `data/raw/diabetic_data.csv`: it also runs when copied to an empty folder with that file. Inside the project, its last cell checks its tables against the saved ones in `reports/`; elsewhere that check is skipped. After each experiment it asserts that the stored feature sets and hyperparameters are the ones the experiment produces.
 
 ```bash
 jupyter notebook notebooks/readmission_final.ipynb
 ```
 
-Choose **Restart & Run All**. A full run retrains the models several hundred times and takes 20 to 25 minutes on a 10-core laptop. Setting `RUN_EXPERIMENTS = False` in the setup cell skips the experiments and brings it down to about 8 minutes.
+Choose **Restart & Run All**. A full run retrains the models several hundred times and takes about 25 minutes on a 10-core laptop. Setting `RUN_EXPERIMENTS = False` in the setup cell skips the experiments and brings it down to about 14 minutes.
 
 ### Run the app
 
@@ -176,7 +180,7 @@ streamlit run app/app.py
 **Cleaning (`data_prep.py`).** Only fixed rules that do not learn from the data run here, so they can safely run before the split:
 
 - `?` is read as missing. `None` in the lab columns means "test not done" and is kept as its own value.
-- Stays that ended in death or hospice (2,423) are removed, since those patients cannot be readmitted. Three rows with an invalid gender are also removed.
+- Stays that ended in death or in discharge to hospice (2,423) are removed: the score is meant for patients who leave the hospital alive and are candidates for follow-up. Three rows with an invalid gender are also removed.
 - The target `readmit_30d` is 1 for readmission within 30 days and 0 otherwise.
 - `encounter_id`, `weight` (97% missing), `payer_code` (40% missing), two drugs that were never prescribed and ten drugs used in under 0.1% of stays are dropped.
 - ICD-9 diagnosis codes are mapped to nine clinical groups, following Strack et al. (2014). Age bands are replaced by their midpoints.
@@ -190,7 +194,7 @@ The result has 99,340 stays from 69,987 patients and 38 columns, with 11.4% posi
 - Scaling, one-hot encoding and grouping of rare categories run inside a scikit-learn `Pipeline`, so they are fit on the training folds only.
 - Models: L1-regularized logistic regression with balanced class weights (baseline), and XGBoost with `scale_pos_weight`. The final model is the one with the higher mean cross-validated PR-AUC.
 - Hyperparameters: a grid over six values of `C` for the baseline, and 30 random draws over six XGBoost parameters, both scored by PR-AUC in the same folds. The hand-set starting values were candidates too. `reports/tuning_search_space.csv` lists the ranges and the chosen values.
-- Class imbalance is handled with class weights and the threshold, not with resampling.
+- Class imbalance is handled with class weights and the threshold, not with resampling. The XGBoost class weight is one ratio computed from all training labels and reused in every fold, the single step not refitted inside the folds; `reports/pos_weight_check.csv` shows that fold-specific ratios change the fold scores by at most 0.0005. The final model is fitted on the whole training split, so test results are unaffected.
 
 **Evaluation (`evaluation.py`).**
 
@@ -261,7 +265,7 @@ Next:
 
 Chen, T., & Guestrin, C. (2016). XGBoost: A scalable tree boosting system. In *Proceedings of the 22nd ACM SIGKDD International Conference on Knowledge Discovery and Data Mining* (pp. 785–794). https://doi.org/10.1145/2939672.2939785
 
-Clore, J., Cios, K., DeShazo, J., & Strack, B. (2014). *Diabetes 130-US hospitals for years 1999-2008* [Dataset]. UCI Machine Learning Repository. https://doi.org/10.24432/C5230J
+Clore, J., Cios, K., DeShazo, J., & Strack, B. (2014). *Diabetes 130-US hospitals for years 1999-2008* [Data set]. UCI Machine Learning Repository. https://doi.org/10.24432/C5230J
 
 Strack, B., DeShazo, J. P., Gennings, C., Olmo, J. L., Ventura, S., Cios, K. J., & Clore, J. N. (2014). Impact of HbA1c measurement on hospital readmission rates: Analysis of 70,000 clinical database patient records. *BioMed Research International, 2014*, Article 781670. https://doi.org/10.1155/2014/781670
 
