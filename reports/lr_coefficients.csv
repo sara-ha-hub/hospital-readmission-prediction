@@ -1,4 +1,4 @@
-encoded_column,mean_coef,min_coef,max_coef,odds_ratio,folds_nonzero,same_sign_in_all_folds
+encoded_column,mean_coef,min_coef,max_coef,exp_coef,folds_nonzero,same_sign_in_all_folds
 discharge_disposition_id=22,0.9949810001695101,0.9164400279067989,1.062897159622571,2.704672952463637,5,True
 discharge_disposition_id=23,-0.7966545759861323,-0.9807993671542461,-0.7110931694553718,0.450834677244021,5,True
 medical_specialty=Pediatrics-Endocrinology,-0.7121120377654307,-0.8261220309661671,-0.5223187146488083,0.4906069221167042,4,False

@@ -63,10 +63,15 @@ def explain_folds(train, pos_weight):
 
 
 def coefficient_table(coef_folds):
-    """Baseline coefficients across the five fold models: mean, range and how often each is non-zero."""
+    """Baseline coefficients across the five fold models: mean, range and how often each is non-zero.
+
+    Every level of a categorical input has its own coefficient (no reference level is dropped), the
+    model is L1-penalized and class-weighted, so exp_coef is not an odds ratio against a reference
+    group. A contrast between two levels is exp(coefficient A - coefficient B).
+    """
     coefs = pd.DataFrame(coef_folds).T      # a level that is rare in one fold is missing there
     table = pd.DataFrame({"mean_coef": coefs.mean(axis=1), "min_coef": coefs.min(axis=1),
-                          "max_coef": coefs.max(axis=1), "odds_ratio": np.exp(coefs.mean(axis=1)),
+                          "max_coef": coefs.max(axis=1), "exp_coef": np.exp(coefs.mean(axis=1)),
                           "folds_nonzero": (coefs.fillna(0) != 0).sum(axis=1),
                           "same_sign_in_all_folds": (np.sign(coefs).nunique(axis=1) == 1)
                                                     & (coefs.fillna(0) != 0).all(axis=1)})
