@@ -37,7 +37,7 @@ VARIABLE_LABELS = {
     "diabetesMed": "Any diabetes medication", "change": "Any medication change", "insulin": "Insulin",
     "metformin": "Metformin",
 }
-MIN_GROUP = 500   # smaller code groups are pooled into "All other codes"
+MIN_GROUP = 500   # codes without a label below are combined into "All other codes"; groups smaller than this are not drawn
 ADMISSION_TYPE = {1: "Emergency", 2: "Urgent", 3: "Elective",
                   5: "Not available (code 5)", 6: "Not recorded (code 6)"}
 DISCHARGE = {1: "Home", 6: "Home with home health service", 3: "Skilled nursing facility",
@@ -203,9 +203,9 @@ def plot_roc_pr(predictions, part, description):
         precision, recall, _ = precision_recall_curve(y, proba)
         stable = recall >= 0.01            # below this, precision rests on a handful of stays and jumps
         ax1.plot(fpr, tpr, color=color, ls=style, lw=2,
-                 label=f"{label} (AUC = {roc_auc_score(y, proba):.3f})")
+                 label=f"{label} (ROC-AUC = {roc_auc_score(y, proba):.3f})")
         ax2.plot(recall[stable], precision[stable], color=color, ls=style, lw=2,
-                 label=f"{label} (AP = {average_precision_score(y, proba):.3f})")
+                 label=f"{label} (PR-AUC = {average_precision_score(y, proba):.3f})")
     ax1.plot([0, 1], [0, 1], color=INK, lw=1, ls=":", label="Chance")
     ax2.axhline(y.mean(), color=INK, lw=1, ls=":", label=f"Base rate ({y.mean():.3f})")
     ax1.set(xlabel="False positive rate", ylabel="Recall (true positive rate)", title="ROC curve")

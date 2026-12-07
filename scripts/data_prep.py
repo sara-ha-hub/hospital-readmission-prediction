@@ -27,7 +27,7 @@ EXPIRED_HOSPICE = [11, 13, 14, 19, 20, 21]  # discharge codes: died or sent to h
 
 
 def filter_rows(df):
-    df = df[~df["discharge_disposition_id"].isin(EXPIRED_HOSPICE)]  # cannot be readmitted
+    df = df[~df["discharge_disposition_id"].isin(EXPIRED_HOSPICE)]  # outside the follow-up population
     df = df[df["gender"] != "Unknown/Invalid"]                       # only 3 rows
     df = df.copy()
     df["readmit_30d"] = (df["readmitted"] == "<30").astype(int)      # target: 1 = back within 30 days
