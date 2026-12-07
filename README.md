@@ -24,6 +24,8 @@ Brackets are 95% intervals from a patient-level bootstrap (2,000 resamples of pa
 
 The outcome is an inpatient readmission within 30 days as recorded in the dataset (code `<30`). Planned returns cannot be told apart from unplanned ones, and readmissions outside the participating hospitals are not recorded.
 
+The score was evaluated at discharge, with all inputs in their final state. Two of them, the length of stay and the discharge destination, are final only then, and the destination is the second-largest driver of the score. Using the score earlier in the stay, to start work before discharge, would require checking which inputs are final at that point and validating the model again on those inputs.
+
 XGBoost is better than the baseline, but only slightly. On the test set the paired difference is +0.008 in ROC-AUC [0.003, 0.012] and +0.013 in PR-AUC [0.006, 0.020]. Both intervals exclude zero.
 
 ![ROC and precision-recall curves on the test set](reports/figures/test_roc_pr.png)
@@ -33,8 +35,8 @@ XGBoost is better than the baseline, but only slightly. On the test set the pair
 | Objective | Target | Test-set result | Met? |
 |---|---|---|---|
 | O1. Predict readmission risk | ROC-AUC ≥ 0.65; paired interval of the difference to the baseline above 0 | 0.671; difference +0.008 [0.003, 0.012] | Yes |
-| O2. Find high-risk patients | Recall ≥ 0.60 with precision above the base rate | Recall 0.609, precision 0.180 | Yes |
-| O3. Prioritize patients | PR-AUC about twice the base rate; top-decile lift ≥ 2.0 | PR-AUC 0.231 (2.0 times the base rate); lift 2.39 | Yes |
+| O2. Find high-risk patients | Recall ≥ 0.60; precision clearly above the base rate (read as: lower bound of the 95% interval above the base rate) | Recall 0.609; precision 0.180 [0.170, 0.190], base rate 0.114 | Yes |
+| O3. Prioritize patients | PR-AUC about twice the base rate (read as: ratio of PR-AUC to the base rate ≥ 2.0); top-decile lift ≥ 2.0 | Ratio 2.03 (PR-AUC 0.231, base rate 0.114); lift 2.39 | Yes |
 | O4. Explain the main risk factors | Stable, plausible top drivers | Nine of the top ten drivers are in the top ten of all five fold models | Yes |
 | O5. Verify fairness | Gaps reported with intervals | Two gaps are both distinguishable from zero and larger than 0.10 (see below) | Reported |
 | O6. Show practical value | Positive net benefit versus no intervention | Positive in all 27 combinations of the assumptions | Yes |
@@ -56,7 +58,7 @@ Prior inpatient stays and discharge disposition carry about a third of the model
 The audit compares the false-negative rate (missed readmissions) and the false-positive rate (false alarms) across race, gender and age at the single global threshold. Race is not a model input; it is used only here. Each gap is a group's rate minus the rate of a reference group, and it is flagged only when its 95% interval excludes zero. The primary audit uses the test set; a secondary audit uses out-of-fold predictions of the training split, which has four times more data.
 
 - **Age.** Patients aged 70 and older get more false alarms than patients under 50: +0.186 [0.161, 0.212] on the test set. This is the largest gap, and both audits agree on it. They are not missed more often.
-- **Unknown race.** This small group (37 readmissions in the test set) gets fewer false alarms: −0.125 [−0.166, −0.083]. Its higher miss rate is flagged only in the larger secondary audit: +0.143 [0.061, 0.226].
+- **Unknown race.** This small group (37 readmissions in the test set) gets fewer false alarms: −0.125 [−0.166, −0.083]. Its miss rate is higher in both audits, +0.075 [−0.092, 0.239] on the test set and +0.143 [0.061, 0.226] out-of-fold, but the interval excludes zero only in the larger secondary audit.
 - **Everything else.** The other flagged gaps are smaller than 0.10. Gaps between African American and Caucasian patients are not distinguishable from zero in either audit.
 
 The intervals are pointwise: twelve gaps are examined in each audit without adjustment, so an occasional flag would be expected by chance. The secondary audit uses data on which the model was selected. The audit describes these gaps; it does not establish their causes.
@@ -76,7 +78,8 @@ The analysis asks whether a follow-up program for flagged patients would pay for
 - The model-targeted policy has a positive estimated net benefit in all 27 combinations of the assumptions. In the pessimistic case it is the only policy of the three with a positive estimate.
 - Under the assumed 18% relative reduction, the model-targeted policy would prevent an estimated one readmission per 31 contacts; random contact of the same number of patients, one per 49.
 - In the base case, contacting every patient has a higher estimated net benefit than contacting only flagged patients. The model adds value when follow-up capacity is limited or when the intervention is more expensive or less effective than assumed.
-- The interval reflects only the sampling of patients; the assumed effect and unit costs are held fixed. The readmission cost is an average resource cost, not the savings a hospital would realize, and the effect comes from trials of patients discharged home.
+- The interval reflects only the sampling of patients; the assumed effect and unit costs are held fixed. The readmission cost is an average resource cost, not the savings a hospital would realize.
+- The effect comes from pooled trials of adults discharged home, while this cohort also contains children (850 stays of patients under 20) and stays discharged to other facilities. The follow-up bundle includes work before discharge, but the score was evaluated with inputs that are final only at discharge. The estimate is therefore a conditional scenario: what the observed ranking would be worth if a program with the assumed effect and costs could be attached to it.
 
 ![Net benefit of three contact policies](reports/figures/cost_policies.png)
 
@@ -151,7 +154,7 @@ A plain `pipeline.py` run takes about five minutes and never touches the test se
 | `python scripts/pipeline.py --mi` | Mutual-information feature selection inside the folds | `ablation_mi.csv` |
 | `python scripts/pipeline.py --tune` | Grid search for the baseline, random search for XGBoost | `tuning_*.csv` |
 | `python scripts/pipeline.py --smote` | SMOTE-NC instead of class weights | `smote_comparison.csv` |
-| `python scripts/pipeline.py --weight-check` | Robustness check: class weight from each fold's own labels | `pos_weight_check.csv` |
+| `python scripts/pipeline.py --weight-check` | Robustness check: class weight from each fold's own labels (fold scores and threshold) | `pos_weight_check.csv` |
 | `python scripts/pipeline.py --interpret` | SHAP values, permutation importance, coefficients and error analysis on the training folds | `shap_*.csv`, `permutation_importance.csv`, `lr_coefficients.csv`, `error_analysis.csv` |
 | `python scripts/pipeline.py --test` | The plain run, then the one evaluation on the held-out patients | `*_test.csv`, `model_comparison.csv` |
 | `python scripts/pipeline.py --save-model` | Fits the final model on the training split and saves it for the app | `models/final_model.joblib` (not in git) |
@@ -194,7 +197,7 @@ The result has 99,340 stays from 69,987 patients and 38 columns, with 11.4% posi
 - Scaling, one-hot encoding and grouping of rare categories run inside a scikit-learn `Pipeline`, so they are fit on the training folds only.
 - Models: L1-regularized logistic regression with balanced class weights (baseline), and XGBoost with `scale_pos_weight`. The final model is the one with the higher mean cross-validated PR-AUC.
 - Hyperparameters: a grid over six values of `C` for the baseline, and 30 random draws over six XGBoost parameters, both scored by PR-AUC in the same folds. The hand-set starting values were candidates too. `reports/tuning_search_space.csv` lists the ranges and the chosen values.
-- Class imbalance is handled with class weights and the threshold, not with resampling. The XGBoost class weight is one ratio computed from all training labels and reused in every fold, the single step not refitted inside the folds; `reports/pos_weight_check.csv` shows that fold-specific ratios change the fold scores by at most 0.0005. The final model is fitted on the whole training split, so test results are unaffected.
+- Class imbalance is handled with class weights and the threshold, not with resampling. The XGBoost class weight is one ratio computed from all training labels and reused in every fold, the single step not refitted inside the folds; `reports/pos_weight_check.csv` shows that fold-specific ratios change the fold scores by at most 0.0005 and the recall-rule threshold by 0.00007 (0.48972 against 0.48979; both are 0.490). The sensitivity check left the submitted model, threshold and test results unchanged.
 
 **Evaluation (`evaluation.py`).**
 
