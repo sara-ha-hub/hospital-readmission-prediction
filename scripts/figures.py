@@ -1,8 +1,10 @@
 """Report figures and exploratory tables.
 
 Exploration: group sizes use all clean rows, but every readmission rate uses the training
-split only, so the held-out patients stay unseen. Model figures are drawn from the tables and
-predictions that pipeline.py saved; nothing is refitted here. Figures that need the
+split only, so no outcome of a held-out patient enters these tables and figures. Model figures are
+drawn from the tables and predictions that pipeline.py saved; nothing is refitted here, and the
+chosen threshold is never re-applied to saved scores (the threshold figure counts stays along a grid
+of thresholds; the confusion matrix reads its counts from metrics_test.csv). Figures that need the
 interpretation step or the test run are skipped until those have been run.
 """
 import matplotlib.pyplot as plt
@@ -13,8 +15,8 @@ from sklearn.metrics import (average_precision_score, precision_recall_curve,
                              roc_auc_score, roc_curve)
 from data_prep import load_raw
 from evaluation import PRACTICAL_GAP, REFERENCE
-from pipeline import (NEW_FEATURES, NUM_COLS, PROCESSED_DIR, REPORT_DIR, TARGET,
-                      add_fairness_groups, load_clean, load_decision, split_train_test)
+from pipeline import (NEW_FEATURES, NUM_COLS, PROCESSED_DIR, REPORT_DIR, TARGET, add_fairness_groups,
+                      load_clean, load_decision, load_predictions, split_train_test)
 
 FIG_DIR = REPORT_DIR / "figures"
 
@@ -353,8 +355,9 @@ def plot_confusion_matrix(final, threshold):
 def plot_cost_policies():
     """Net benefit per 1,000 discharges of three contact policies under three sets of assumptions."""
     table = pd.read_csv(REPORT_DIR / "cost_policies_test.csv")
-    short = {"Model at the chosen threshold": "Model,\nchosen threshold",
-             "Same number of random patients": "Random patients,\nsame number", "Every patient": "Every\npatient"}
+    short = {"Model at the chosen threshold": "Model,\nflagged discharges",      # the unit is a discharge:
+             "Same number of random patients": "Random discharges,\nsame number",  # a patient with two stays
+             "Every patient": "Every\ndischarge"}                                 # counts twice
     fig, axes = plt.subplots(1, 3, figsize=(12.5, 4.4), sharey=True)
     for ax, (scenario, g) in zip(axes, table.groupby("scenario", sort=False)):
         values = g["net_benefit_per_1000"] / 1000
@@ -369,7 +372,7 @@ def plot_cost_policies():
         clean_axis(ax, "y")
     axes[0].set_ylabel("Net benefit per 1,000 discharges (thousand dollars)")
     axes[0].margins(y=0.15)
-    fig.suptitle("Cost analysis on the test set: net benefit versus no intervention")
+    fig.suptitle("Cost analysis on the test set: estimated net benefit versus usual care without the bundle")
     fig.tight_layout()
     fig.savefig(FIG_DIR / "cost_policies.png", dpi=200)
     plt.close(fig)
@@ -383,7 +386,7 @@ if __name__ == "__main__":
     plot_readmission_rates(rates)
 
     final, threshold = load_decision()
-    oof = pd.read_csv(PROCESSED_DIR / "oof_predictions.csv")
+    oof = load_predictions("oof")
     plot_roc_pr(oof, "oof", "Out-of-fold predictions, 5-fold patient-grouped CV on the training split")
     plot_threshold_tradeoff(oof, final)
     plot_fairness_rates(final, threshold)
@@ -393,9 +396,8 @@ if __name__ == "__main__":
     if (REPORT_DIR / "metrics_test.csv").exists():           # written by pipeline.py --test
         plot_confusion_matrix(final, threshold)
         plot_cost_policies()
-    test_file = PROCESSED_DIR / "test_predictions.csv"
-    if test_file.exists():
-        plot_roc_pr(pd.read_csv(test_file), "test", "Held-out test set (20% of patients, used once)")
+    if (PROCESSED_DIR / "test_predictions.csv").exists():
+        plot_roc_pr(load_predictions("test"), "test", "Held-out test set (20% of patients, one final evaluation)")
     print(f"Saved exploratory tables to {REPORT_DIR} and figures to {FIG_DIR}")
 
 
