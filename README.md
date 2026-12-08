@@ -37,7 +37,7 @@ XGBoost is better than the baseline, but only slightly. On the test set the pair
 | O1. Predict readmission risk | ROC-AUC ≥ 0.65; paired interval of the difference to the baseline above 0 | 0.671; difference +0.008 [0.003, 0.012] | Yes |
 | O2. Find high-risk patients | Recall ≥ 0.60; precision clearly above the base rate (read as: lower bound of the 95% interval above the base rate) | Recall 0.609; precision 0.180 [0.170, 0.190], base rate 0.114 | Yes |
 | O3. Prioritize patients | PR-AUC about twice the base rate (read as: ratio of PR-AUC to the base rate ≥ 2.0); top-decile lift ≥ 2.0 | Ratio 2.03 (PR-AUC 0.231, base rate 0.114); lift 2.39 | Yes |
-| O4. Explain the main risk factors | Stable, plausible top drivers | Nine of the top ten drivers are in the top ten of all five fold models | Yes |
+| O4. Explain the main risk factors | Stable, plausible top drivers | Nine of the top ten drivers are in the top ten of all five fold models | Descriptive |
 | O5. Verify fairness | Gaps reported with intervals | Two gaps are both distinguishable from zero and larger than 0.10 (see below) | Reported |
 | O6. Show practical value | Positive net benefit versus no intervention | Positive in all 27 combinations of the assumptions | Yes |
 
@@ -169,7 +169,7 @@ A plain `pipeline.py` run takes about five minutes and never touches the test se
 jupyter notebook notebooks/readmission_final.ipynb
 ```
 
-Choose **Restart & Run All**. A full run retrains the models several hundred times and takes about 25 minutes on a 10-core laptop. Setting `RUN_EXPERIMENTS = False` in the setup cell skips the experiments and brings it down to about 14 minutes. The parallel steps start one worker process per core; on a machine with little memory, set `N_JOBS = 1` in the setup cell (in the scripts: `N_JOBS` in `scripts/pipeline.py`). This makes the run slower and changes no reported result: XGBoost is fixed at one thread, so its scores are identical, and the baseline's scores can differ only in the 16th decimal place, with the same ranking, threshold and metrics.
+Choose **Restart & Run All**. A full run retrains the models several hundred times and takes about 25 minutes on a 10-core laptop. Setting `RUN_EXPERIMENTS = False` in the setup cell skips the experiments and brings it down to about 14 minutes; the final check then leaves out only the seven experiment tables, by name, and still reports any other missing table. The parallel steps start one worker process per core; on a machine with little memory, set `N_JOBS = 1` in the setup cell (in the scripts: `N_JOBS` in `scripts/pipeline.py`). This makes the run slower and changes no reported result: XGBoost is fixed at one thread, so its scores are identical, and the baseline's scores can differ only in the 16th decimal place, with the same ranking, threshold and metrics.
 
 ### Run the app
 
@@ -212,9 +212,10 @@ The result has 99,340 stays from 69,987 patients and 38 columns, with 11.4% posi
 
 - In the final pipeline, two steps use the outcomes of all patients: the overall readmission rate of the cleaned data, and the stratification of the train/test split.
 - Earlier in the project, exploratory summaries used outcomes of patients who are now in the test set. A first exploratory notebook (in the git history, since removed) computed readmission rates by group on all stays, built its one-hot columns on all rows and compared three models on a random split of each patient's first stay. The mid-project report showed readmission rates by prior inpatient stays, discharge destination, HbA1c and primary diagnosis on all 99,340 cleaned stays.
-- The exploration in the final notebook and in `figures.py` was recomputed on training patients only.
+- The two came at different points. The early notebook came before the split. The mid-project summaries came after it (that report already used the present split, with 79,473 training and 19,867 test stays) but before the final model and the threshold were frozen.
+- In the final notebook and in `figures.py`, the group-specific readmission counts and rates were recomputed on training patients only. Group sizes and shares use all 99,340 stays.
 - Model, feature, hyperparameter and threshold selection used training results only. No test-set performance informed any choice.
-- "Evaluated once" therefore means one final evaluation after all choices were frozen, not that nothing about those patients had been seen before. The earlier exploration is a limitation.
+- "Evaluated once" therefore means one final evaluation after all choices were frozen, not that nothing about those patients had been seen before. The earlier exploration is a limitation: its effect on the reported test performance was not measured and cannot be quantified.
 
 **Tested and not adopted.** Each has a table in `reports/`.
 
