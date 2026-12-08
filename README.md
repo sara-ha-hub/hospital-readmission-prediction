@@ -6,7 +6,7 @@ It is the final project for DADS 7275 (Machine Learning and Data Analytics) at N
 
 ## Results
 
-The final model is XGBoost; L1-regularized logistic regression is the baseline. Both were selected and tuned with 5-fold cross-validation on the training split, with folds grouped by patient. The test set (20% of patients) was used once, after the model, the threshold, the evaluation code and the cost assumptions were fixed.
+The final model is XGBoost; L1-regularized logistic regression is the baseline. Both were selected and tuned with 5-fold cross-validation on the training split, with folds grouped by patient. The test set (20% of patients) was evaluated once, after the model, the threshold, the evaluation code and the cost assumptions were fixed; no test-set performance informed any choice. Earlier exploratory work did use outcomes of patients who are now in the test set (see [Use of the held-out patients](#use-of-the-held-out-patients)).
 
 | Metric | Logistic regression (baseline) | XGBoost (final) |
 |---|---|---|
@@ -22,7 +22,7 @@ The final model is XGBoost; L1-regularized logistic regression is the baseline. 
 
 Brackets are 95% intervals from a patient-level bootstrap (2,000 resamples of patients, not stays). PR-AUC means average precision (`average_precision_score`) throughout. The base rate is 11.4%, so a random ranking has a PR-AUC of about 0.11.
 
-The outcome is an inpatient readmission within 30 days as recorded in the dataset (code `<30`). Planned returns cannot be told apart from unplanned ones, and readmissions outside the participating hospitals are not recorded.
+The outcome is an inpatient readmission within 30 days as recorded in the dataset (code `<30`). Planned returns cannot be told apart from unplanned ones. The source (Strack et al., 2014) states that the continuity of a patient's encounters is preserved within the same health system and that out-of-network care is not captured, so a return to a hospital outside the patient's health system would not appear as a readmission.
 
 The score was evaluated at discharge, with all inputs in their final state. Two of them, the length of stay and the discharge destination, are final only then, and the destination is the second-largest driver of the score. Using the score earlier in the stay, to start work before discharge, would require checking which inputs are final at that point and validating the model again on those inputs.
 
@@ -67,19 +67,21 @@ The intervals are pointwise: twelve gaps are examined in each audit without adju
 
 ### Cost analysis
 
-The analysis asks whether a follow-up program for flagged patients would pay for itself. It counts actual true and false positives on the test set at the fixed threshold and applies three assumptions that were fixed beforehand, each with a low, base and high value: the hospital cost of one readmission ($15,200 / $18,000 / $19,900), the relative reduction in readmissions among contacted patients (9% / 18% / 27%) and the cost of the follow-up bundle per contacted patient ($104 / $150 / $200). Every figure below is an estimate under these assumptions, not an observed outcome.
+The analysis asks whether a follow-up program for flagged discharges would pay for itself. It counts actual true and false positives on the test set at the fixed threshold and applies three assumptions that were fixed beforehand, each with a low, base and high value: the hospital cost of one readmission ($15,200 / $18,000 / $19,900), the relative reduction in readmissions among contacted discharges (9% / 18% / 27%) and the cost of the follow-up bundle per contacted discharge ($104 / $150 / $200). Every figure below is an estimate under these assumptions, not an observed outcome.
 
-| Policy (base case, per 1,000 discharges) | Patients contacted | Estimated readmissions prevented | Estimated net benefit |
+The unit is a discharge (one follow-up episode), not a distinct patient: a patient with two stays counts twice. Net benefit is measured against usual care without the added bundle. The amounts are illustrative scenario inputs and are not all in the same price year (low readmission cost in 2018 dollars, base and high in 2024 dollars, wages from 2025).
+
+| Policy (base case, per 1,000 discharges) | Discharges contacted | Estimated readmissions prevented | Estimated net benefit |
 |---|---|---|---|
-| Model at the chosen threshold | 386 | 12.5 | $167,000 [$153,000, $181,000] |
-| Same number of randomly chosen patients | 386 | 7.9 | $85,000 |
-| Every patient | 1,000 | 20.5 | $219,000 |
+| Model: flagged discharges | 386 | 12.5 | $167,000 [$153,000, $181,000] |
+| Same number of randomly chosen discharges | 386 | 7.9 | $85,000 |
+| Every discharge | 1,000 | 20.5 | $219,000 |
 
 - The model-targeted policy has a positive estimated net benefit in all 27 combinations of the assumptions. In the pessimistic case it is the only policy of the three with a positive estimate.
-- Under the assumed 18% relative reduction, the model-targeted policy would prevent an estimated one readmission per 31 contacts; random contact of the same number of patients, one per 49.
-- In the base case, contacting every patient has a higher estimated net benefit than contacting only flagged patients. The model adds value when follow-up capacity is limited or when the intervention is more expensive or less effective than assumed.
+- Under the assumed 18% relative reduction, the model-targeted policy would prevent an estimated one readmission per 31 contacts; random contact of the same number of discharges, one per 49.
+- In the base case, contacting every discharge has a higher estimated net benefit than contacting only the flagged ones. The difference is the unflagged group taken together: per 1,000 discharges, 614 more follow-up episodes would prevent an estimated 8.0 more readmissions and add about $52,000. This is an aggregate comparison (the unflagged group still contains 39% of the readmissions); it does not show that the bundle pays off for an individual patient with a low score, and in the pessimistic case the same group loses about $62,000. The model adds value when follow-up capacity is limited or when the intervention is more expensive or less effective than assumed.
 - The interval reflects only the sampling of patients; the assumed effect and unit costs are held fixed. The readmission cost is an average resource cost, not the savings a hospital would realize.
-- The effect comes from pooled trials of adults discharged home, while this cohort also contains children (850 stays of patients under 20) and stays discharged to other facilities. The follow-up bundle includes work before discharge, but the score was evaluated with inputs that are final only at discharge. The estimate is therefore a conditional scenario: what the observed ranking would be worth if a program with the assumed effect and costs could be attached to it.
+- The effect is a pooled result over trials of different interventions; applying it to this bundle, this population and the level of delivery a hospital would reach is an assumption. It comes from trials of adults discharged home, while this cohort also contains children (850 stays of patients under 20) and stays discharged to other facilities. The follow-up bundle includes work before discharge, but the score was evaluated with inputs that are final only at discharge. The estimate is therefore a conditional scenario: what the observed ranking would be worth if a program with the assumed effect and costs could be attached to it.
 
 ![Net benefit of three contact policies](reports/figures/cost_policies.png)
 
@@ -161,17 +163,17 @@ A plain `pipeline.py` run takes about five minutes and never touches the test se
 
 ### Run the notebook
 
-`notebooks/readmission_final.ipynb` contains the whole pipeline in one file, from the raw data to the test evaluation, with an explanation before each step. It does not import the scripts and writes nothing into the project. It needs only `data/raw/diabetic_data.csv`: it also runs when copied to an empty folder with that file. Inside the project, its last cell checks its tables against the saved ones in `reports/`; elsewhere that check is skipped. After each experiment it asserts that the stored feature sets and hyperparameters are the ones the experiment produces.
+`notebooks/readmission_final.ipynb` contains the whole pipeline in one file, from the raw data to the test evaluation, with an explanation before each step. It does not import the scripts and writes nothing into the project. It needs only `data/raw/diabetic_data.csv`: it also runs when copied to an empty folder with that file. Inside the project, its last cell checks its tables against the saved ones in `reports/` (file names, shapes, column labels, missing values, text and numbers) and stops with an error if anything differs; elsewhere that check is skipped. After each experiment it asserts that the stored feature sets and hyperparameters are the ones the experiment produces. Its setup section lists the tested Python and package versions.
 
 ```bash
 jupyter notebook notebooks/readmission_final.ipynb
 ```
 
-Choose **Restart & Run All**. A full run retrains the models several hundred times and takes about 25 minutes on a 10-core laptop. Setting `RUN_EXPERIMENTS = False` in the setup cell skips the experiments and brings it down to about 14 minutes.
+Choose **Restart & Run All**. A full run retrains the models several hundred times and takes about 25 minutes on a 10-core laptop. Setting `RUN_EXPERIMENTS = False` in the setup cell skips the experiments and brings it down to about 14 minutes. The parallel steps start one worker process per core; on a machine with little memory, set `N_JOBS = 1` in the setup cell (in the scripts: `N_JOBS` in `scripts/pipeline.py`). This makes the run slower and changes no reported result: XGBoost is fixed at one thread, so its scores are identical, and the baseline's scores can differ only in the 16th decimal place, with the same ranking, threshold and metrics.
 
 ### Run the app
 
-The app shows the risk score for one hospital stay. It asks for the ten inputs that matter most to the model and fills the rest with the values of a typical patient. It is an educational demo, not a tool for clinical use.
+The app shows the risk score for one hospital stay. It asks for ten selected inputs and fills the rest with the values of a typical patient in the training data. The inputs for the individual drugs and for a change of medication are among those that stay at typical values, whatever is chosen for "Any diabetes medication prescribed", so the combination that is scored may not describe a real patient; the page says so. The score and the threshold are shown with three decimals, and a stay is flagged when its score is at or above the threshold. It is an educational demo, not a tool for clinical use.
 
 ```bash
 python scripts/pipeline.py --save-model
@@ -196,22 +198,31 @@ The result has 99,340 stays from 69,987 patients and 38 columns, with 11.4% posi
 - About 23% of patients have more than one stay. To keep a patient's stays from appearing on both sides of a split, 20% of patients are held out as a test set and all cross-validation uses `StratifiedGroupKFold` on `patient_nbr`.
 - Scaling, one-hot encoding and grouping of rare categories run inside a scikit-learn `Pipeline`, so they are fit on the training folds only.
 - Models: L1-regularized logistic regression with balanced class weights (baseline), and XGBoost with `scale_pos_weight`. The final model is the one with the higher mean cross-validated PR-AUC.
-- Hyperparameters: a grid over six values of `C` for the baseline, and 30 random draws over six XGBoost parameters, both scored by PR-AUC in the same folds. The hand-set starting values were candidates too. `reports/tuning_search_space.csv` lists the ranges and the chosen values.
+- Hyperparameters: a grid over six roughly log-spaced values of `C` for the baseline (`C` is the inverse of the regularization strength), and 30 random draws over six XGBoost parameters (random search: Bergstra & Bengio, 2012), both scored by PR-AUC in the same folds. The hand-set starting values were candidates too. `reports/tuning_search_space.csv` lists the ranges and the chosen values.
 - Class imbalance is handled with class weights and the threshold, not with resampling. The XGBoost class weight is one ratio computed from all training labels and reused in every fold, the single step not refitted inside the folds; `reports/pos_weight_check.csv` shows that fold-specific ratios change the fold scores by at most 0.0005 and the recall-rule threshold by 0.00007 (0.48972 against 0.48979; both are 0.490). The sensitivity check left the submitted model, threshold and test results unchanged.
 
 **Evaluation (`evaluation.py`).**
 
 - Every interval comes from one patient-level bootstrap: patients are resampled, all their stays move together, and every statistic is computed on the same 2,000 resamples.
-- A single global threshold is used for all groups. Group-specific thresholds would require using race, gender or age when deciding who gets follow-up.
+- A single global threshold is used for all groups. Age and gender are already model inputs. Group-specific thresholds would make the decision rule itself depend on group membership and would make race, which is not a model input, an input at the time of the decision; one threshold per group also cannot in general equalize FNR and FPR at the same time.
 - Interpretation uses the training folds only: each fold model is explained on the fold it did not see.
+- Scores are kept as 64-bit numbers from the moment they are produced. `pipeline.py` reads each saved prediction file back and checks that every stay falls on the same side of the threshold as in memory, and the error profile is checked against the counts in `metrics_oof.csv`.
+
+### Use of the held-out patients
+
+- In the final pipeline, two steps use the outcomes of all patients: the overall readmission rate of the cleaned data, and the stratification of the train/test split.
+- Earlier in the project, exploratory summaries used outcomes of patients who are now in the test set. A first exploratory notebook (in the git history, since removed) computed readmission rates by group on all stays, built its one-hot columns on all rows and compared three models on a random split of each patient's first stay. The mid-project report showed readmission rates by prior inpatient stays, discharge destination, HbA1c and primary diagnosis on all 99,340 cleaned stays.
+- The exploration in the final notebook and in `figures.py` was recomputed on training patients only.
+- Model, feature, hyperparameter and threshold selection used training results only. No test-set performance informed any choice.
+- "Evaluated once" therefore means one final evaluation after all choices were frozen, not that nothing about those patients had been seen before. The earlier exploration is a limitation.
 
 **Tested and not adopted.** Each has a table in `reports/`.
 
 | Idea | Result | Decision |
 |---|---|---|
-| Three new features for the baseline | PR-AUC −0.0001 | Not kept for the baseline; kept for XGBoost (+0.0002) |
-| Log-scaled visit counts for the baseline | PR-AUC −0.006 | Not kept |
-| Mutual-information selection (top 75% or 50% of columns) | At most +0.0002, within fold noise | Not adopted |
+| Three new features for the baseline | PR-AUC −0.0001 | Not kept for the baseline; kept for XGBoost (+0.0002). Rule: keep if the mean CV PR-AUC does not decrease |
+| Log-scaled visit counts for the baseline | PR-AUC −0.006 | Not kept (same rule) |
+| Mutual-information selection (top 75% or 50% of columns) | At most +0.0002 | Not adopted. Rule: adopt only if the mean gain exceeds the fold-to-fold SD of the score (0.013 for the baseline, 0.014 for XGBoost); a practical hurdle, not a significance test |
 | SMOTE-NC instead of class weights | ROC-AUC 0.628 against 0.674; PR-AUC 0.188 against 0.228 | Not adopted |
 | Random forest as a third model | Not run | Dropped: the two models are already almost level |
 
