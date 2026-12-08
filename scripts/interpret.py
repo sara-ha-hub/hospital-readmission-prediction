@@ -50,7 +50,7 @@ def explain_folds(train, pos_weight):
             model.fit(train.iloc[fit_idx][cols], y.iloc[fit_idx])
             X_val, y_val = train.iloc[val_idx][cols], y.iloc[val_idx]
             perm = permutation_importance(model, X_val, y_val, scoring="average_precision",
-                                          n_repeats=5, random_state=pl.RANDOM_STATE, n_jobs=-1)
+                                          n_repeats=5, random_state=pl.RANDOM_STATE, n_jobs=pl.N_JOBS)
             perm_folds[name].append(pd.Series(perm.importances_mean, index=cols))
             if name == "logistic":
                 coef_folds.append(coefficients(model))
@@ -93,10 +93,18 @@ def age_table(shap_values, train):
 
 
 def error_analysis(train, final, threshold):
-    """Profile of the four outcome groups at the threshold, and of false alarms among patients aged 70+."""
-    oof = pd.read_csv(pl.PROCESSED_DIR / "oof_predictions.csv")
+    """Profile of the four outcome groups at the threshold, and of false alarms among patients aged 70+.
+
+    The groups must be those of the main evaluation, so their sizes are checked against metrics_oof.csv.
+    """
+    oof = pl.load_predictions("oof")
     flagged, actual = oof[f"{final}_proba"] >= threshold, oof[pl.TARGET] == 1
     outcome = np.select([flagged & actual, ~flagged & actual, flagged & ~actual], ["TP", "FN", "FP"], "TN")
+    evaluated = pd.read_csv(pl.REPORT_DIR / "metrics_oof.csv").query("model == @final").set_index("metric")["estimate"]
+    counts = pd.Series(outcome).value_counts()
+    for group in ["TP", "FN", "FP", "TN"]:
+        assert counts[group] == evaluated[group.lower()], \
+            f"error profile has {counts[group]:,} {group}, the evaluation has {evaluated[group.lower()]:,.0f}"
     older = (train["age"] >= 70).to_numpy()
     profile = pd.DataFrame({
         "Stays": 1.0,

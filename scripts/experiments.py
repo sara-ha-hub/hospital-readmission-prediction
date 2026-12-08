@@ -118,7 +118,7 @@ def tune(train, pos_weight):
     """
     y, groups = train[pl.TARGET], train[pl.GROUP]
     common = dict(scoring={"pr_auc": "average_precision", "roc_auc": "roc_auc"}, refit=False,
-                  cv=pl.cv_folds(y, groups), n_jobs=-1)
+                  cv=pl.cv_folds(y, groups), n_jobs=pl.N_JOBS)
 
     model, cols = pl.final_model("logistic", train, pos_weight)
     grid = GridSearchCV(model, LR_GRID, **common).fit(train[cols], y)

@@ -29,6 +29,9 @@ PROCESSED_DIR = ROOT / "data" / "processed"
 REPORT_DIR = ROOT / "reports"
 MODEL_FILE = ROOT / "models" / "final_model.joblib"
 RANDOM_STATE = 42
+N_JOBS = -1            # parallel worker processes for folds, searches and permutations (-1 = all cores).
+                       # Use 1 on a low-memory machine: slower. XGBoost scores stay identical (it is fixed at one
+                       # thread); baseline scores can differ in the 16th decimal, with the same ranking and metrics.
 RECALL_TARGET = 0.60   # the threshold is the highest one whose out-of-fold recall reaches this
 
 TARGET = "readmit_30d"
@@ -133,9 +136,13 @@ def cv_folds(y, groups):
 
 
 def get_oof_proba(model, X, y, groups):
-    """Out-of-fold probabilities: each row is scored by a model that never saw its patient."""
-    return cross_val_predict(model, X, y, cv=cv_folds(y, groups), n_jobs=-1,
-                             method="predict_proba")[:, 1]
+    """Out-of-fold probabilities: each row is scored by a model that never saw its patient.
+
+    XGBoost returns 32-bit scores. They are widened to 64-bit here, so the scores in memory, the scores
+    written to a file and the threshold are the same numbers and a saved score reads back exactly.
+    """
+    return cross_val_predict(model, X, y, cv=cv_folds(y, groups), n_jobs=N_JOBS,
+                             method="predict_proba")[:, 1].astype(np.float64)
 
 
 def fold_scores(y, proba, groups):
@@ -185,7 +192,26 @@ def load_decision():
     """Final model and its threshold, as saved by the last plain run."""
     scores = pd.read_csv(REPORT_DIR / "cv_scores.csv")
     final = scores.groupby("model")["pr_auc"].mean().idxmax()
-    return final, pd.read_csv(REPORT_DIR / "threshold_oof.csv")["threshold"].iloc[0]
+    table = pd.read_csv(REPORT_DIR / "threshold_oof.csv", float_precision="round_trip")   # exact, digit for digit
+    return final, table["threshold"].iloc[0]
+
+
+def save_predictions(part, frame, probas, thresholds):
+    """Write the scores of one set of predictions ("oof" or "test") and check that they read back unchanged.
+
+    Every later step that applies a threshold to this file must reach the decision of the evaluation
+    above, so the file is read again and the flags of each model are compared with those in memory.
+    """
+    frame.to_csv(PROCESSED_DIR / f"{part}_predictions.csv", index=False)
+    saved = load_predictions(part)
+    for name, proba in probas.items():
+        same = (saved[f"{name}_proba"].to_numpy() >= thresholds[name]) == (proba >= thresholds[name])
+        assert same.all(), f"{part}: {(~same).sum()} saved {name} scores fall on the other side of the threshold"
+
+
+def load_predictions(part):
+    """Saved scores of one set of predictions ("oof" or "test"), read back exactly as they were written."""
+    return pd.read_csv(PROCESSED_DIR / f"{part}_predictions.csv", float_precision="round_trip")
 
 
 def describe_params(name):
@@ -248,7 +274,7 @@ def run_test(train, test, pos_weight, thresholds, final, cv):
     probas = {}
     for name in KEPT_FEATURES:
         model, cols = final_model(name, train, pos_weight)
-        probas[name] = model.fit(train[cols], train[TARGET]).predict_proba(test[cols])[:, 1]
+        probas[name] = model.fit(train[cols], train[TARGET]).predict_proba(test[cols])[:, 1].astype(np.float64)
     audit_groups = add_fairness_groups(test)
     metrics, fairness, policies = save_evaluation("test", test[TARGET], test[GROUP], probas, thresholds,
                                                   final, audit_groups)
@@ -256,7 +282,7 @@ def run_test(train, test, pos_weight, thresholds, final, cv):
 
     held_out = pd.DataFrame({GROUP: test[GROUP], TARGET: test[TARGET],
                              **{f"{name}_proba": p for name, p in probas.items()}}).join(audit_groups)
-    held_out.to_csv(PROCESSED_DIR / "test_predictions.csv", index=False)
+    save_predictions("test", held_out, probas, thresholds)
 
     def test_score(name, metric):      # "0.672 [0.661, 0.683]"
         row = metrics[(metrics["model"] == name) & (metrics["metric"] == metric)].iloc[0]
@@ -327,7 +353,7 @@ if __name__ == "__main__":
 
     oof = pd.DataFrame({GROUP: groups, TARGET: y, **{f"{name}_proba": p for name, p in probas.items()}}
                        ).join(audit_groups)
-    oof.to_csv(PROCESSED_DIR / "oof_predictions.csv", index=False)
+    save_predictions("oof", oof, probas, thresholds)
     print(f"\nSaved out-of-fold predictions: {len(oof):,} rows")
 
     if "--test" in flags:      # the one evaluation on the held-out patients; everything above is fixed
