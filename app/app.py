@@ -4,8 +4,10 @@ Run from the project root:
     python scripts/pipeline.py --save-model      (once, creates models/final_model.joblib)
     streamlit run app/app.py
 
-The user enters the ten inputs that matter most to the model. All other inputs are set to
-the values of a typical patient in the training data (median or most frequent level).
+The user enters ten selected inputs. All other inputs are set to the values of a typical
+patient in the training data (median or most frequent level). This includes the inputs for
+the individual drugs and for a change of medication: they keep their typical values whatever
+is chosen for "Any diabetes medication prescribed", and the page says so.
 """
 import sys
 from pathlib import Path
@@ -82,16 +84,22 @@ threshold = bundle["threshold"]
 
 st.subheader("Result")
 first, second = st.columns(2)
-first.metric("Risk score", f"{score:.2f}")
-second.metric("Follow-up threshold", f"{threshold:.2f}")
+first.metric("Risk score", f"{score:.3f}")
+second.metric("Follow-up threshold", f"{threshold:.3f}")
 if score >= threshold:
-    st.warning("Above the threshold: this stay would be flagged for follow-up.")
+    st.warning("At or above the threshold: this stay would be flagged for follow-up.")
 else:
     st.success("Below the threshold: this stay would not be flagged.")
+st.caption("Rule: a stay is flagged when its score is at or above the threshold. Both numbers are shown "
+           "with three decimals; the rule uses the unrounded values.")
 
 st.markdown(
     "- The score ranks patients; it is **not** the probability of readmission. The model was trained with "
     "class weights, which shift the scores upward.\n"
-    "- Inputs not shown here are set to the values of a typical patient in the training data.\n"
+    "- The page asks for ten selected inputs. All other inputs are set to the values of a typical patient in "
+    "the training data.\n"
+    "- This includes the inputs for the individual drugs (insulin, metformin and the others) and for a change "
+    "of medication. They keep their typical values whatever is chosen under \"Any diabetes medication "
+    "prescribed\", so the combination that is scored may not describe a real patient.\n"
     "- The model was built on hospital data from 1999 to 2008 for a course project. It must not be used for "
     "decisions about real patients.")
