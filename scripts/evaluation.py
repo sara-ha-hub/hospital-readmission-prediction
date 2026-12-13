@@ -12,7 +12,7 @@ SEED = 42
 REFERENCE = {"race": "Caucasian", "gender": "Male", "age_band": "<50"}   # gaps are measured against these
 PRACTICAL_GAP = 0.10       # size the proposal calls practically relevant; shown, not used as the test
 
-# Cost assumptions as (low, base, high); fixed in note/stage7_cost_assumptions.md before the test run.
+# Cost assumptions as (low, base, high); fixed before the test set was used.
 READMISSION_COST = (15_200, 18_000, 19_900)   # hospital cost of one readmission, dollars
 EFFECT = (0.09, 0.18, 0.27)                   # relative reduction in readmissions among contacted patients
 CONTACT_COST = (104, 150, 200)                # cost of the follow-up bundle per contacted patient, dollars
